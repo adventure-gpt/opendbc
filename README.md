@@ -1,3 +1,12 @@
+> ## WhiskersPilot's fork
+>
+> [opendbc](https://github.com/commaai/opendbc) with two changes for one car, a 2020 Hyundai Sonata, used by
+> [WhiskersPilot](https://github.com/adventure-gpt/openpilot): an opt-in braking limit of 6 m/s² where comma's **safety code allows 3.5**, and
+> support for keeping the car's radar, and so its emergency braking, on while openpilot controls the speed. Neither has been tried on a car.
+> Not supported or endorsed by comma. Don't use it for your car.
+>
+> Everything below is upstream's README.
+
 <div align="center" style="text-align: center;">
 
 <h1>opendbc</h1>
