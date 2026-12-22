@@ -1,5 +1,5 @@
 from opendbc.car.crc import CRC8J1850, mk_crc8_fun
-from opendbc.car.hyundai.values import CAR, HyundaiFlags
+from opendbc.car.hyundai.values import CAR, CarControllerParams, HyundaiFlags
 
 hyundai_checksum = mk_crc8_fun(CRC8J1850, init_crc=0xFD, xor_out=0xDF)
 
@@ -125,6 +125,10 @@ def create_lfahda_mfc(packer, enabled):
   return packer.make_can_msg("LFAHDA_MFC", 0, values)
 
 
+BRAKE_JERK = 5.0  # m/s^3
+BRAKE_JERK_STRONG = 10.0  # WhiskersPilot: only for braking harder than ACCEL_MIN
+
+
 def create_acc_commands(packer, enabled, accel, upper_jerk, idx, hud_control, set_speed, stopping, long_override, use_fca, CP):
   commands = []
 
@@ -161,7 +165,7 @@ def create_acc_commands(packer, enabled, accel, upper_jerk, idx, hud_control, se
     "ComfortBandUpper": 0.0, # stock usually is 0 but sometimes uses higher values
     "ComfortBandLower": 0.0, # stock usually is 0 but sometimes uses higher values
     "JerkUpperLimit": upper_jerk, # stock usually is 1.0 but sometimes uses higher values
-    "JerkLowerLimit": 5.0, # stock usually is 0.5 but sometimes uses higher values
+    "JerkLowerLimit": BRAKE_JERK if accel >= CarControllerParams.ACCEL_MIN else BRAKE_JERK_STRONG, # stock usually is 0.5 but sometimes uses higher values
     "ACCMode": 2 if enabled and long_override else 1 if enabled else 4, # stock will always be 4 instead of 0 after first disengage
     "ObjGap": 2 if hud_control.leadVisible else 0, # 5: >30, m, 4: 25-30 m, 3: 20-25 m, 2: < 20 m, 0: no lead
   }
@@ -169,7 +173,8 @@ def create_acc_commands(packer, enabled, accel, upper_jerk, idx, hud_control, se
 
   # Only send FCA11 on cars where it exists on the bus
   # On Camera SCC cars, FCA11 is not disabled, so we forward stock FCA11 back to the car forward hooks
-  if use_fca and not (CP.flags & HyundaiFlags.CAMERA_SCC):
+  # Where the radar was kept on, it is still sending it
+  if use_fca and not (CP.flags & (HyundaiFlags.CAMERA_SCC | HyundaiFlags.KEEP_RADAR)):
     # note that some vehicles most likely have an alternate checksum/counter definition
     # https://github.com/commaai/opendbc/commit/9ddcdb22c4929baf310295e832668e6e7fcfa602
     fca11_values = {
@@ -197,7 +202,7 @@ def create_acc_opt(packer, CP):
 
   # TODO: this needs to be detected and conditionally sent on unsupported long cars
   # On Camera SCC cars, FCA12 is not disabled, so we forward stock FCA12 back to the car forward hooks
-  if not (CP.flags & HyundaiFlags.CAMERA_SCC):
+  if not (CP.flags & (HyundaiFlags.CAMERA_SCC | HyundaiFlags.KEEP_RADAR)):
     fca12_values = {
       "FCA_DrvSetState": 2,
       "FCA_USM": 1, # AEB disabled

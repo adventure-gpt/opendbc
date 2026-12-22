@@ -1,15 +1,21 @@
 import unittest
+from unittest import mock
 
-from opendbc.car import gen_empty_fingerprint
+import numpy as np
+
+from opendbc.car import gen_empty_fingerprint, structs
+from opendbc.car.can_definitions import CanData
 from opendbc.car.structs import CarParams
 from opendbc.car.fw_versions import build_fw_dict
-from opendbc.car.hyundai.interface import CarInterface
+from opendbc.car.hyundai.interface import RADAR_INTERCEPTOR_ADDR, CarInterface
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR
-from opendbc.car.hyundai.values import CAR, DATE_FW_ECUS, CANFD_FUZZY_WHITELIST, \
+from opendbc.car.hyundai.values import CAR, CarControllerParams, DATE_FW_ECUS, CANFD_FUZZY_WHITELIST, \
                                          PLATFORM_CODE_ECUS, HYUNDAI_VERSION_REQUEST_LONG, \
-                                         HyundaiFlags, get_platform_codes, HyundaiSafetyFlags, match_fw_to_car_fuzzy
+                                         HyundaiFlags, get_platform_codes, HyundaiSafetyFlags, match_fw_to_car_fuzzy, min_accel, \
+                                         radar_moved_to_camera_side
 from opendbc.car.hyundai.fingerprints import FW_VERSIONS
+from opendbc.safety.tests.libsafety import libsafety_py
 from opendbc.testing import fuzzy_test
 
 Ecu = CarParams.Ecu
@@ -257,3 +263,137 @@ class TestHyundaiFingerprint(unittest.TestCase):
         platforms_with_shared_codes.add(platform)
 
     assert platforms_with_shared_codes == excluded_platforms
+
+
+class TestWhiskersPilot(unittest.TestCase):
+  """The stronger braking limit and the radar interceptor, from CarParams through the controller to what panda lets out"""
+
+  # FCA11 from a public log of a Sonata whose radar warned of a crash and got the brakes ready, without braking
+  FCA11_IDLE, FCA11_WARNING = bytes.fromhex("00004900a07ffe29"), bytes.fromhex("0f004900008a1c8e")
+
+  @staticmethod
+  def params(candidate=CAR.HYUNDAI_SONATA, long=True, interceptor=False, strong=False):
+    fingerprint = gen_empty_fingerprint()
+    fingerprint[0][0x38D] = 8  # FCA11
+    if interceptor:
+      fingerprint[0][RADAR_INTERCEPTOR_ADDR] = 8
+    CP = CarInterface.get_params(candidate, fingerprint, [], alpha_long=long, is_release=False, docs=False)
+    if strong:
+      CP.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.STRONG_BRAKING.value
+    return CP
+
+  def drive(self, CP, accel, frames=200, can=()):
+    """Every message the car controller sends for an acceleration, checked by panda's safety code"""
+    CI = CarInterface(CP)
+    safety = libsafety_py.libsafety
+    self.assertEqual(0, safety.set_safety_hooks(CP.safetyConfigs[-1].safetyModel.raw if hasattr(CP.safetyConfigs[-1].safetyModel, "raw") else
+                                                CarParams.SafetyModel.hyundai, CP.safetyConfigs[-1].safetyParam))
+    safety.init_tests()
+    safety.set_controls_allowed(True)
+    CC = structs.CarControl()
+    CC.enabled = CC.longActive = True
+    CC.actuators.accel = accel
+    CC.actuators.longControlState = structs.CarControl.Actuators.LongControlState.pid
+    sent = []
+    for i in range(frames):
+      CS = CI.update([(i * 10_000_000, [CanData(*m) for m in can])])
+      _, msgs = CI.apply(CC.as_reader(), i * 10_000_000)
+      for addr, dat, bus in msgs:
+        self.assertTrue(safety.safety_tx_hook(libsafety_py.make_CANPacket(addr, bus, dat)), (hex(addr), accel))
+        sent.append((addr, dat))
+    return CS, sent
+
+  @staticmethod
+  def requested(sent):
+    # SCC12 aReqRaw and aReqValue, 11 bits each, 0.01 m/s^2 from -10.23
+    raw = [int.from_bytes(dat, "little") for addr, dat in sent if addr == 0x421]
+    return [((r >> 24) & 0x7FF) * 0.01 - 10.23 for r in raw], [((r >> 37) & 0x7FF) * 0.01 - 10.23 for r in raw]
+
+  def test_braking_limit_is_opt_in(self):
+    self.assertEqual(CarControllerParams.ACCEL_MIN, -3.5)
+    for candidate in CAR:
+      for long in (False, True):
+        CP = self.params(candidate, long)
+        self.assertFalse(CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.STRONG_BRAKING)
+        self.assertEqual(min_accel(CP), -3.5)
+        self.assertEqual(CarInterface.get_pid_accel_limits(CP, 10., 20.), (-3.5, 2.0))
+
+        # the limit only moves where panda's does
+        strong = self.params(candidate, long, strong=True)
+        moves = strong.openpilotLongitudinalControl and not strong.flags & HyundaiFlags.CANFD
+        self.assertEqual(min_accel(strong), -6.0 if moves else -3.5)
+
+  def test_controller_uses_the_whole_limit_and_panda_accepts_it(self):
+    for strong, limit in ((False, -3.5), (True, -6.0)):
+      for accel in (-10., -6., -5., -3.51, -3.5, -1., 0., 2., 5.):
+        _, sent = self.drive(self.params(strong=strong), accel)
+        for signal in self.requested(sent):
+          self.assertTrue(signal)
+          np.testing.assert_allclose(signal, float(np.clip(accel, limit, 2.0)), atol=0.0051)
+
+  def test_brake_jerk_unchanged_in_ordinary_driving(self):
+    usual, strong = ([(addr, dat) for addr, dat in self.drive(self.params(strong=s), -3.5)[1]] for s in (False, True))
+    self.assertEqual(usual, strong)
+
+  def test_radar_interceptor_detection(self):
+    CP = self.params(interceptor=True)
+    self.assertTrue(CP.flags & HyundaiFlags.KEEP_RADAR)
+    self.assertTrue(CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.RADAR_INTERCEPTOR)
+    self.assertFalse(self.params().flags & HyundaiFlags.KEEP_RADAR)
+
+    # without openpilot longitudinal the interceptor lets everything through, and so does everything here
+    self.assertFalse(self.params(long=False, interceptor=True).safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.RADAR_INTERCEPTOR)
+
+    for candidate in CAR:
+      CP = self.params(candidate, interceptor=True)
+      if CP.flags & (HyundaiFlags.CAMERA_SCC | HyundaiFlags.CANFD):
+        self.assertFalse(CP.flags & HyundaiFlags.KEEP_RADAR, candidate)
+
+  def test_radar_stays_on_with_interceptor(self):
+    for interceptor in (False, True):
+      with mock.patch("opendbc.car.hyundai.interface.disable_ecu") as disable_ecu:
+        CP = self.params(interceptor=interceptor)
+        CarInterface.init(CP, None, None)
+        self.assertEqual(disable_ecu.called, not interceptor)
+
+      addrs = {addr for addr, _ in self.drive(CP, -1.0)[1]}
+      self.assertLessEqual({0x340, 0x420, 0x421, 0x50A, 0x389}, addrs)
+      radar_msgs = {0x38D, 0x483, 0x4A2, 0x7D0}  # FCA11, FCA12, FRT_RADAR11, radar diagnostics
+      self.assertEqual(addrs & radar_msgs, set() if interceptor else radar_msgs)
+
+  def test_radar_moved_to_camera_side(self):
+    CP = self.params()
+    self.assertTrue(radar_moved_to_camera_side(CP))
+    self.assertEqual(CP.safetyConfigs[-1].safetyParam, HyundaiSafetyFlags.LONG | HyundaiSafetyFlags.CAMERA_SCC)
+    with mock.patch("opendbc.car.hyundai.interface.disable_ecu") as disable_ecu:
+      CarInterface.init(CP, None, None)
+      self.assertFalse(disable_ecu.called)
+    CS, sent = self.drive(CP, -1.0, can=[(0x38D, self.FCA11_WARNING, 2)])
+    self.assertTrue(CS.stockFcw)
+    self.assertFalse({addr for addr, _ in sent} & {0x38D, 0x483, 0x4A2, 0x7D0})
+
+    # panda passes the radar's AEB to the car and holds back its SCC
+    safety = libsafety_py.libsafety
+    for addr, forwarded in ((0x38D, True), (0x483, True), (0x4A2, True), (0x7D8, True), (0x420, False), (0x421, False), (0x50A, False), (0x389, False)):
+      self.assertEqual(safety.safety_fwd_hook(2, addr), 0 if forwarded else -1, hex(addr))
+    # and stops openpilot if the radar turns out to be on the car's side
+    safety.safety_rx_hook(libsafety_py.make_CANPacket(0x421, 0, bytes(8)))
+    self.assertTrue(safety.get_relay_malfunction())
+
+    for candidate in CAR:
+      CP = self.params(candidate)
+      if CP.flags & (HyundaiFlags.CAMERA_SCC | HyundaiFlags.CANFD):
+        before = CP.flags, CP.safetyConfigs[-1].safetyParam
+        self.assertFalse(radar_moved_to_camera_side(CP))
+        self.assertEqual(before, (CP.flags, CP.safetyConfigs[-1].safetyParam))
+
+  def test_reads_factory_fca_with_interceptor(self):
+    # (FCA11, FCW, AEB). There is no public log of a Sonata's AEB braking, so that one is the warning with the brake command set
+    braking = bytearray(self.FCA11_WARNING)
+    braking[2] |= 0x10  # FCA_CmdAct
+    for dat, fcw, aeb in ((self.FCA11_IDLE, False, False), (self.FCA11_WARNING, True, False), (bytes(braking), False, True)):
+      for interceptor in (False, True):
+        CS, sent = self.drive(self.params(interceptor=interceptor), 1.0, can=[(0x38D, dat, 0)] if interceptor else [])
+        self.assertEqual((CS.stockFcw, CS.stockAeb), (fcw, aeb) if interceptor else (False, False))
+        if interceptor and aeb:
+          self.assertLessEqual(max(self.requested(sent)[0][2:]), 0.0)  # no pulling against it

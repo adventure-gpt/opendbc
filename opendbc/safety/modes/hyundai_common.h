@@ -36,6 +36,12 @@ static void hyundai_common_init(uint16_t param) {
 #else
   safety_setup.hyundai_longitudinal = false;
 #endif
+
+  // WhiskersPilot: both only mean something with openpilot longitudinal
+  const uint16_t HYUNDAI_PARAM_STRONG_BRAKING = 8192;
+  const uint16_t HYUNDAI_PARAM_RADAR_INTERCEPTOR = 16384;
+  safety_setup.hyundai_strong_braking = safety_setup.hyundai_longitudinal && GET_FLAG(param, HYUNDAI_PARAM_STRONG_BRAKING);
+  safety_setup.hyundai_radar_interceptor = safety_setup.hyundai_longitudinal && GET_FLAG(param, HYUNDAI_PARAM_RADAR_INTERCEPTOR);
 }
 
 static void hyundai_common_cruise_state_check(const bool cruise_engaged) {

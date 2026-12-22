@@ -30,12 +30,15 @@ static const LongitudinalLimits HYUNDAI_LONG_LIMITS = {
   {0x4F1, (scc_bus), 4, .check_relay = false},  /* CLU11 Bus 0 (radar-SCC) or 2 (camera-SCC) */ \
   {0x485, 0,       4, .check_relay = true},   /* LFAHDA_MFC Bus 0                          */ \
 
-#define HYUNDAI_LONG_COMMON_TX_MSGS(scc_bus) \
-  HYUNDAI_COMMON_TX_MSGS(scc_bus) \
+#define HYUNDAI_SCC_TX_MSGS \
   {0x420, 0,       8, .check_relay = true},   /* SCC11 Bus 0       */ \
   {0x421, 0,       8, .check_relay = true},   /* SCC12 Bus 0       */ \
   {0x50A, 0,       8, .check_relay = true},   /* SCC13 Bus 0       */ \
   {0x389, 0,       8, .check_relay = true},   /* SCC14 Bus 0       */ \
+
+#define HYUNDAI_LONG_COMMON_TX_MSGS(scc_bus) \
+  HYUNDAI_COMMON_TX_MSGS(scc_bus) \
+  HYUNDAI_SCC_TX_MSGS \
   {0x4A2, 0,       2, .check_relay = false},  /* FRT_RADAR11 Bus 0 */ \
 
 #define HYUNDAI_COMMON_RX_CHECKS                                                                                                       \
@@ -206,8 +209,14 @@ static bool hyundai_tx_hook(const CANPacket_t *msg) {
     bool aeb_req = GET_BIT(msg, 54U);
     bool aeb_stop_req = GET_BIT(msg, 55U);
 
-    const bool raw_violation = longitudinal_accel_checks(desired_accel_raw, HYUNDAI_LONG_LIMITS);
-    const bool val_violation = longitudinal_accel_checks(desired_accel_val, HYUNDAI_LONG_LIMITS);
+    // WhiskersPilot: opt-in, set by the driver (HyundaiSafetyFlags.STRONG_BRAKING). Everything else is checked as usual
+    static const LongitudinalLimits HYUNDAI_LONG_LIMITS_STRONG_BRAKING = {
+      .max_accel = 200,   // 1/100 m/s2
+      .min_accel = -600,  // 1/100 m/s2
+    };
+    const LongitudinalLimits limits = safety_setup.hyundai_strong_braking ? HYUNDAI_LONG_LIMITS_STRONG_BRAKING : HYUNDAI_LONG_LIMITS;
+    const bool raw_violation = longitudinal_accel_checks(desired_accel_raw, limits);
+    const bool val_violation = longitudinal_accel_checks(desired_accel_val, limits);
     bool violation = raw_violation || val_violation;
     if ((aeb_decel_cmd != 0U) || aeb_req || aeb_stop_req) {
       violation = true;
@@ -260,6 +269,13 @@ static safety_config hyundai_init(uint16_t param) {
     {0x7D0, 0, 8, .check_relay = false},  // radar UDS TX addr Bus 0 (for radar disable)
   };
 
+  // WhiskersPilot: an interceptor on the radar holds back its SCC messages while openpilot sends them. The radar keeps running and
+  // sends FCA11 and FCA12 itself, so openpilot may neither send those nor talk to the radar's diagnostics, which could turn it off
+  static const CanMsg HYUNDAI_RADAR_INTERCEPTOR_LONG_TX_MSGS[] = {
+    HYUNDAI_COMMON_TX_MSGS(0)
+    HYUNDAI_SCC_TX_MSGS
+  };
+
   static const CanMsg HYUNDAI_CAMERA_SCC_TX_MSGS[] = {
     HYUNDAI_COMMON_TX_MSGS(2)
   };
@@ -292,6 +308,8 @@ static safety_config hyundai_init(uint16_t param) {
     }
     if (safety_setup.hyundai_camera_scc) {
       SET_TX_MSGS(HYUNDAI_CAMERA_SCC_LONG_TX_MSGS, ret);
+    } else if (safety_setup.hyundai_radar_interceptor) {
+      SET_TX_MSGS(HYUNDAI_RADAR_INTERCEPTOR_LONG_TX_MSGS, ret);
     } else {
       SET_TX_MSGS(HYUNDAI_LONG_TX_MSGS, ret);
     }

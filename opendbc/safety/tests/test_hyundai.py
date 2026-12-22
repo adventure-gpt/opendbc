@@ -2,7 +2,7 @@
 import random
 import unittest
 
-from opendbc.car.hyundai.values import HyundaiSafetyFlags
+from opendbc.car.hyundai.values import CarControllerParams, HyundaiSafetyFlags
 from opendbc.car.structs import CarParams
 import opendbc.safety.tests.common as common
 import opendbc.safety.tests.hyundai_common as hyundai_common
@@ -167,6 +167,66 @@ class TestHyundaiLongitudinalSafety(hyundai_common.HyundaiLongitudinalBase, Test
     self.assertTrue(self._tx(self._accel_msg(0, accel_value=0)))
     self.assertFalse(self._tx(self._accel_msg(0, accel_value=5.0)))
     self.assertFalse(self._tx(self._accel_msg(5.0, accel_value=0)))
+
+
+class TestHyundaiLongitudinalSafetyStrongBraking(TestHyundaiLongitudinalSafety):
+  """WhiskersPilot: a lower limit for braking, and nothing else changes"""
+  SAFETY_PARAM = HyundaiSafetyFlags.LONG | HyundaiSafetyFlags.STRONG_BRAKING
+  MIN_ACCEL = CarControllerParams.ACCEL_MIN_STRONG
+
+  def test_strong_braking_limit(self):
+    for strong in (False, True):
+      self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, HyundaiSafetyFlags.LONG | (HyundaiSafetyFlags.STRONG_BRAKING if strong else 0))
+      self.safety.init_tests()
+      for controls_allowed in (False, True):
+        self.safety.set_controls_allowed(controls_allowed)
+        for accel in (-3.5, -3.51, -6.0, -6.01, -10.0):
+          should_tx = controls_allowed and accel >= (-6.0 if strong else -3.5)
+          self.assertEqual(should_tx, self._tx(self._accel_msg(accel)), (strong, controls_allowed, accel))
+          # each of the two accel signals is held to it
+          self.assertEqual(should_tx, self._tx(self._accel_msg(accel, accel_value=0)))
+          self.assertEqual(should_tx, self._tx(self._accel_msg(0, accel_value=accel)))
+
+  def test_driver_gas_stops_strong_braking(self):
+    self.safety.set_controls_allowed(True)
+    self.assertTrue(self._tx(self._accel_msg(-6.0)))
+    self._rx(self._user_gas_msg(1))
+    self.assertFalse(self._tx(self._accel_msg(-6.0)))
+    self.assertTrue(self._tx(self._accel_msg(0)))
+
+  def test_needs_longitudinal(self):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, HyundaiSafetyFlags.STRONG_BRAKING | HyundaiSafetyFlags.RADAR_INTERCEPTOR)
+    self.safety.init_tests()
+    self.safety.set_controls_allowed(True)
+    for accel in (-6.0, -3.5, 0):
+      self.assertFalse(self._tx(self._accel_msg(accel)))
+
+
+class TestHyundaiLongitudinalSafetyRadarInterceptor(TestHyundaiLongitudinalSafety):
+  """WhiskersPilot: the radar keeps running and does AEB. openpilot can send neither AEB messages nor anything to the radar"""
+  SAFETY_PARAM = HyundaiSafetyFlags.LONG | HyundaiSafetyFlags.RADAR_INTERCEPTOR
+
+  TX_MSGS = [[0x340, 0], [0x4F1, 0], [0x485, 0], [0x420, 0], [0x421, 0], [0x50A, 0], [0x389, 0]]
+
+  def test_no_aeb_fca11(self):
+    for msg in (self._fca11_msg(), self._fca11_msg(vsm_aeb_req=True), self._fca11_msg(fca_aeb_req=True), self._fca11_msg(aeb_decel=1.0)):
+      self.assertFalse(self._tx(msg))
+
+  def test_radar_aeb_passes_while_openpilot_drives(self):
+    self.safety.set_controls_allowed(True)
+    self._rx(self._fca11_msg(vsm_aeb_req=True, fca_aeb_req=True, aeb_decel=0.9))
+    self.assertFalse(self.safety.get_relay_malfunction())
+    self.assertTrue(self._tx(self._accel_msg(-1.0)))
+
+  def test_radar_scc_stops_openpilot(self):
+    # when the interceptor lets the radar's SCC messages through, only one of the two may go on
+    self.safety.set_controls_allowed(True)
+    self._rx(self._accel_msg(-1.0))
+    self.assertTrue(self.safety.get_relay_malfunction())
+    self.assertFalse(self._tx(self._accel_msg(-1.0)))
+
+  def test_tester_present_allowed(self, ecu_disable: bool = True):
+    super().test_tester_present_allowed(ecu_disable=False)
 
 
 class TestHyundaiLongitudinalSafetyCameraSCC(hyundai_common.HyundaiLongitudinalBase, TestHyundaiSafety):

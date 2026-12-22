@@ -14,6 +14,7 @@ Ecu = CarParams.Ecu
 class CarControllerParams:
   ACCEL_MIN = -3.5 # m/s^2
   ACCEL_MAX = 2.0 # m/s^2
+  ACCEL_MIN_STRONG = -6.0  # m/s^2, WhiskersPilot: only with HyundaiSafetyFlags.STRONG_BRAKING
 
   def __init__(self, CP):
     self.STEER_DELTA_UP = 3
@@ -66,6 +67,28 @@ class HyundaiSafetyFlags(IntFlag):
   CANFD_LKA_STEER_MSG_ALT = 128
   FCEV_GAS = 256
   ALT_LIMITS_2 = 512
+  # WhiskersPilot, kept clear of the bits upstream is likely to use next
+  STRONG_BRAKING = 8192
+  RADAR_INTERCEPTOR = 16384
+
+
+def min_accel(CP) -> float:
+  """The hardest braking (m/s^2) this car is set up for. It is read from the parameter panda gets, so the two always agree."""
+  strong = len(CP.safetyConfigs) > 0 and CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.STRONG_BRAKING and \
+           CP.openpilotLongitudinalControl and not CP.flags & HyundaiFlags.CANFD
+  return CarControllerParams.ACCEL_MIN_STRONG if strong else CarControllerParams.ACCEL_MIN
+
+
+def radar_moved_to_camera_side(CP) -> bool:
+  """Set CarParams up for a radar whose CAN wires were moved to the camera side of the harness, and return whether that applies.
+  It can't be detected: until panda opens its relay, both sides carry the same messages. If it is set by mistake, panda sees the
+  radar's SCC on the car side and stops openpilot with a relay malfunction. Call it before the CarInterface is made."""
+  applies = CP.brand == "hyundai" and CP.flags & HyundaiFlags.USE_FCA and not CP.flags & (HyundaiFlags.CANFD | HyundaiFlags.CAMERA_SCC)
+  if applies:
+    CP.flags |= HyundaiFlags.CAMERA_SCC.value | HyundaiFlags.KEEP_RADAR.value
+    CP.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CAMERA_SCC.value
+    CP.safetyConfigs[-1].safetyParam &= ~HyundaiSafetyFlags.RADAR_INTERCEPTOR.value
+  return bool(applies)
 
 
 # Hyundai/Kia/Genesis SCC (Smart Cruise Control) and steering architecture:
@@ -73,6 +96,10 @@ class HyundaiSafetyFlags(IntFlag):
 # CAN cars:
 #   - Default: Radar sends SCC messages on bus 0. For longitudinal control, disable radar
 #     (0x7d0) and send our own SCC messages. AEB is lost since radar is disabled.
+#   - KEEP_RADAR (WhiskersPilot): the radar is not disabled, something holds back only its SCC messages, and its FCA messages,
+#     so AEB, go straight from the radar to the brakes. Either
+#       * a gateway wired between the radar and the car (ESCC), which announces itself with 0x2AB, or
+#       * panda, when the radar's CAN wires were moved to the camera side of the harness. From then on this is a CAMERA_SCC car.
 #   - CAMERA_SCC: Camera sends SCC and AEB/FCA messages (all on bus 2). Block camera SCC
 #     and send our own. Stock FCA/AEB messages from camera are forwarded through.
 #
@@ -148,6 +175,8 @@ class HyundaiFlags(IntFlag):
   ALT_LIMITS_2 = 2 ** 26
 
   HAS_BSM = 2 ** 27  # blind spot monitoring
+
+  KEEP_RADAR = 2 ** 28  # WhiskersPilot, dynamic: the radar and its AEB stay on next to openpilot longitudinal, see above
 
 
 @dataclass

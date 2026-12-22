@@ -170,6 +170,11 @@ class CarState(CarStateBase):
       aeb_braking = cp_cruise.vl[aeb_src]["CF_VSM_DecCmdAct"] != 0 or cp_cruise.vl[aeb_src][aeb_sig] != 0
       ret.stockFcw = (aeb_warning or scc_warning) and not aeb_braking
       ret.stockAeb = aeb_warning and aeb_braking
+    elif self.CP.flags & HyundaiFlags.KEEP_RADAR:
+      # behind a gateway: its SCC messages are held back, its FCA messages are not
+      aeb_braking = cp.vl["FCA11"]["CF_VSM_DecCmdAct"] != 0 or cp.vl["FCA11"]["FCA_CmdAct"] != 0
+      ret.stockFcw = cp.vl["FCA11"]["CF_VSM_Warn"] != 0 and not aeb_braking
+      ret.stockAeb = cp.vl["FCA11"]["CF_VSM_Warn"] != 0 and aeb_braking
 
     if self.CP.flags & HyundaiFlags.HAS_BSM:
       ret.leftBlindspot = cp.vl["LCA11"]["CF_Lca_IndLeft"] != 0
