@@ -410,6 +410,11 @@ struct CarControl {
     leftLaneDepart @9: Bool;
     leadDistanceBars @10: Int8;  # 1-3: 1 is closest, 3 is farthest. some ports may utilize 2-4 bars instead
 
+    # WhiskersPilot: the real car ahead for the car's own display. Unset, ports send what they always did
+    realLeadData @11: Bool;     # the two below are meant; a distance of 0 is then "nothing ahead"
+    leadDistance @12: Float32;  # m
+    leadRelSpeed @13: Float32;  # m/s
+
     # not used with the dash, TODO: separate structs for dash UI and device UI
     audibleAlert @5: AudibleAlert;
 
