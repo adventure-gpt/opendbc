@@ -39,6 +39,9 @@ static void hyundai_common_init(uint16_t param) {
 
   // WhiskersPilot: both only mean something with openpilot longitudinal
   const uint16_t HYUNDAI_PARAM_STRONG_BRAKING = 8192;
+  // WhiskersPilot: opt-in, and only meaningful with the car's own cruise control
+  const uint16_t HYUNDAI_PARAM_SET_SPEED_BUTTONS = 4096;
+  safety_setup.hyundai_set_speed_buttons = !safety_setup.hyundai_longitudinal && GET_FLAG(param, HYUNDAI_PARAM_SET_SPEED_BUTTONS);
   const uint16_t HYUNDAI_PARAM_RADAR_INTERCEPTOR = 16384;
   safety_setup.hyundai_strong_braking = safety_setup.hyundai_longitudinal && GET_FLAG(param, HYUNDAI_PARAM_STRONG_BRAKING);
   safety_setup.hyundai_radar_interceptor = safety_setup.hyundai_longitudinal && GET_FLAG(param, HYUNDAI_PARAM_RADAR_INTERCEPTOR);
@@ -76,6 +79,11 @@ static void hyundai_common_cruise_buttons_check(const uint8_t cruise_button, con
 
     // exit controls on cancel press
     if (cruise_button == HYUNDAI_BTN_CANCEL) {
+      exit_controls();
+    }
+
+    // WhiskersPilot: the main button ends "steering only", there is no other control to end
+    if (main_button && safety.lateral_only) {
       exit_controls();
     }
 

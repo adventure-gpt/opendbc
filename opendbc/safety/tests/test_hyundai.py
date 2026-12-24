@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import itertools
 import random
 import unittest
 
@@ -200,6 +201,136 @@ class TestHyundaiLongitudinalSafetyStrongBraking(TestHyundaiLongitudinalSafety):
     self.safety.set_controls_allowed(True)
     for accel in (-6.0, -3.5, 0):
       self.assertFalse(self._tx(self._accel_msg(accel)))
+
+
+class TestHyundaiSafetySetSpeedButtons(TestHyundaiSafety):
+  """WhiskersPilot: the car's own cruise, and openpilot may also press "set speed down" while it is engaged"""
+  SAFETY_PARAM = HyundaiSafetyFlags.SET_SPEED_BUTTONS
+
+  def test_button_sends(self):
+    for controls_allowed, cruise in itertools.product((False, True), repeat=2):
+      self._rx(self._pcm_status_msg(cruise))
+      self.safety.set_controls_allowed(controls_allowed)
+      self.assertEqual(controls_allowed, self._tx(self._button_msg(Buttons.RESUME)))
+      self.assertEqual(controls_allowed and cruise, self._tx(self._button_msg(Buttons.SET)), (controls_allowed, cruise))
+      self.assertEqual(cruise, self._tx(self._button_msg(Buttons.CANCEL)))
+      self.assertFalse(self._tx(self._button_msg(Buttons.NONE)))
+      self.assertFalse(self._tx(self._button_msg(Buttons.SET, main_button=1)))
+      for button in (0, 3, 5, 6, 7):
+        self.assertFalse(self._tx(self._button_msg(button)))
+
+  def test_off_without_the_flag(self):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, 0)
+    self.safety.init_tests()
+    self._rx(self._pcm_status_msg(True))
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._tx(self._button_msg(Buttons.SET)))
+
+  def test_needs_stock_longitudinal(self):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, HyundaiSafetyFlags.SET_SPEED_BUTTONS | HyundaiSafetyFlags.LONG)
+    self.safety.init_tests()
+    self.assertFalse(self.safety.safety_a.setup.hyundai_set_speed_buttons)
+
+
+class TestHyundaiLongitudinalSafetySteerWhileBraking(TestHyundaiLongitudinalSafety):
+  """WhiskersPilot: the brake ends the speed control, steering comes back once the brake is let go"""
+  SAFETY_PARAM = HyundaiSafetyFlags.LONG | HyundaiSafetyFlags.STEER_WHILE_BRAKING
+
+  def _engage(self):
+    self._rx(self._user_brake_msg(False))
+    self._rx(self._button_msg(Buttons.SET))
+    self._rx(self._button_msg(Buttons.NONE))
+    self.assertTrue(self.safety.get_controls_allowed())
+
+  def _brake(self, pressed: bool, moving: bool = True):
+    self._rx(self._speed_msg(100 if moving else 0))
+    self._rx(self._user_brake_msg(pressed))
+
+  def _steers(self) -> bool:
+    self.safety.set_desired_torque_last(0)
+    self.safety.set_rt_torque_last(0)
+    return self._tx(self._torque_cmd_msg(self.MAX_RATE_UP))
+
+  def test_brake_ends_the_speed_control_only(self):
+    for moving in (False, True):
+      self.safety.init_tests()
+      self._engage()
+      self._brake(True, moving)
+      self.assertFalse(self.safety.get_controls_allowed())
+      self.assertFalse(self._steers(), "steering pauses while braking")
+      self.assertFalse(self._tx(self._accel_msg(-1.0)))
+      for _ in range(5):
+        self._brake(True, moving)
+      self._brake(False, moving)
+      self.assertFalse(self.safety.get_controls_allowed())
+      self.assertFalse(self._tx(self._accel_msg(-1.0)), "the speed control stays off")
+      self.assertFalse(self._tx(self._accel_msg(1.0)))
+      self.assertTrue(self._steers(), "steering is back")
+
+  def test_set_resumes_the_speed_control(self):
+    self._engage()
+    self._brake(True)
+    self._brake(False)
+    self._engage()
+    self.assertTrue(self._tx(self._accel_msg(1.0)))
+    self.assertFalse(self.safety.safety_a.state.lateral_only)
+
+  def test_brake_without_engagement_allows_nothing(self):
+    self._brake(True)
+    self._brake(False)
+    self.assertFalse(self._steers())
+
+  def test_ended_by_cancel_and_main(self):
+    for button in ({"buttons": Buttons.CANCEL}, {"buttons": Buttons.NONE, "main_button": 1}):
+      for while_braking in (False, True):
+        self.safety.init_tests()
+        self._engage()
+        self._brake(True)
+        if not while_braking:
+          self._brake(False)
+        self._rx(self._button_msg(**button))
+        self._brake(while_braking)
+        self._brake(False)
+        self.assertFalse(self._steers(), (button, while_braking))
+
+  def test_ended_by_heartbeat(self):
+    self._engage()
+    self._brake(True)
+    self._brake(False)
+    self.safety.safety_heartbeat(True)
+    for _ in range(10):
+      self.safety.safety_heartbeat_check()
+    self.assertTrue(self._steers())
+    self.safety.safety_heartbeat(False)
+    for _ in range(3):
+      self.safety.safety_heartbeat_check()
+    self.assertFalse(self._steers())
+
+  def test_ended_by_lost_messages(self):
+    self._engage()
+    self._brake(True)
+    self._brake(False)
+    self.safety.set_timer(int(5e6))
+    self.safety.safety_tick()
+    self.assertFalse(self._steers())
+
+  def test_new_safety_mode_forgets_it(self):
+    self._engage()
+    self._brake(True)
+    self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, self.SAFETY_PARAM)
+    self.safety.init_tests()
+    self._brake(False)
+    self.assertFalse(self._steers())
+
+  def test_off_without_the_flag_and_with_the_cars_cruise(self):
+    for param in (HyundaiSafetyFlags.LONG, HyundaiSafetyFlags.STEER_WHILE_BRAKING):
+      self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, param)
+      self.safety.init_tests()
+      self.assertFalse(self.safety.safety_a.state.lateral_while_braking_option, param)
+      self.safety.set_controls_allowed(True)
+      self._brake(True)
+      self._brake(False)
+      self.assertFalse(self._steers())
 
 
 class TestHyundaiLongitudinalSafetyRadarInterceptor(TestHyundaiLongitudinalSafety):

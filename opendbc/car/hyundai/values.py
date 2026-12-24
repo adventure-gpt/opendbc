@@ -68,8 +68,10 @@ class HyundaiSafetyFlags(IntFlag):
   FCEV_GAS = 256
   ALT_LIMITS_2 = 512
   # WhiskersPilot, kept clear of the bits upstream is likely to use next
+  SET_SPEED_BUTTONS = 4096  # opt-in, needs stock longitudinal
   STRONG_BRAKING = 8192
   RADAR_INTERCEPTOR = 16384
+  STEER_WHILE_BRAKING = 32768  # opt-in, needs openpilot longitudinal
 
 
 def min_accel(CP) -> float:

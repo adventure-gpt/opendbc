@@ -295,6 +295,11 @@ typedef struct {
   uint8_t cruise_button_prev;
   bool safety_rx_checks_invalid;
 
+  // WhiskersPilot: opt-in "steer while braking". The mode sets the option, only a brake press sets lateral_only, and anything else that
+  // ends controls ends it too
+  bool lateral_while_braking_option;
+  bool lateral_only;
+
   // for safety modes with torque steering control
   int desired_torque_last;       // last desired steer torque
   int rt_torque_last;            // last desired torque for real time check
@@ -375,6 +380,7 @@ typedef struct {
   bool hyundai_canfd_lka_steer_msg_alt;
   bool hyundai_strong_braking;
   bool hyundai_radar_interceptor;
+  bool hyundai_set_speed_buttons;
 
   bool nissan_alt_eps;
 

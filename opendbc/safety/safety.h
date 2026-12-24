@@ -292,7 +292,7 @@ static void tick_copy(void) {
 
 static void heartbeat_check_copy(void) {
   // exit controls allowed if unused by openpilot for a few seconds
-  if (safety.controls_allowed && !safety.heartbeat_engaged) {
+  if ((safety.controls_allowed || safety.lateral_only) && !safety.heartbeat_engaged) {
     safety.heartbeat_engaged_mismatches += 1U;
     if (safety.heartbeat_engaged_mismatches >= 3U) {
       exit_controls();
@@ -317,7 +317,12 @@ static void disengage_on_press(bool pressed, bool *pressed_prev, bool while_held
 static void generic_rx_checks(void) {
   safety.gas_pressed_prev = safety.gas_pressed;
   // brake and regen also exit controls while held and moving
+  // WhiskersPilot: with the option, a brake press ends the speed control only: what had controls before it may go on steering, see lateral.h
+  const bool may_steer = safety.controls_allowed || safety.lateral_only;
   disengage_on_press(safety.brake_pressed, &safety.brake_pressed_prev, safety.vehicle_moving);
+  if (safety.lateral_while_braking_option && may_steer && !safety.controls_allowed && safety.brake_pressed) {
+    safety.lateral_only = true;
+  }
   disengage_on_press(safety.regen_braking, &safety.regen_braking_prev, safety.vehicle_moving);
   disengage_on_press(safety.steering_disengage, &safety.steering_disengage_prev, false);
 }
@@ -511,11 +516,13 @@ static int ROUND(float val) {
 // every engagement resets the heartbeat mismatches, even if controls are already allowed from one openpilot refused
 static void enter_controls(void) {
   safety.controls_allowed = true;
+  safety.lateral_only = false;
   safety.heartbeat_engaged_mismatches = 0U;
 }
 
 static void exit_controls(void) {
   safety.controls_allowed = false;
+  safety.lateral_only = false;
 }
 
 static void pcm_cruise_check(bool cruise_engaged) {

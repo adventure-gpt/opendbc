@@ -253,7 +253,10 @@ static bool hyundai_tx_hook(const CANPacket_t *msg) {
 
     bool allowed_resume = (button == 1U) && safety.controls_allowed;
     bool allowed_cancel = (button == 4U) && safety.cruise_engaged_prev;
-    if (!(allowed_resume || allowed_cancel)) {
+    // WhiskersPilot: opt-in "set speed down", only while the car's cruise is engaged, and never together with the main button
+    bool allowed_set = safety_setup.hyundai_set_speed_buttons && (button == 2U) && safety.controls_allowed && safety.cruise_engaged_prev &&
+                       !GET_BIT(msg, 3U);
+    if (!(allowed_resume || allowed_cancel || allowed_set)) {
       tx = false;
     }
   }
@@ -286,6 +289,10 @@ static safety_config hyundai_init(uint16_t param) {
 
   hyundai_common_init(param);
   safety_setup.hyundai_legacy = false;
+
+  // WhiskersPilot: opt-in "steer while braking", only where openpilot controls the speed: the car's own cruise ends on the brake by itself
+  const uint16_t HYUNDAI_PARAM_STEER_WHILE_BRAKING = 32768;
+  safety.lateral_while_braking_option = safety_setup.hyundai_longitudinal && GET_FLAG(param, HYUNDAI_PARAM_STEER_WHILE_BRAKING);
 
   safety_config ret;
   if (safety_setup.hyundai_longitudinal) {
