@@ -5,7 +5,7 @@ from opendbc.car.lateral import apply_driver_steer_torque_limits, common_fault_a
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.hyundaicanfd import CanBus
-from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParams, CAR, min_accel
+from opendbc.car.hyundai.values import HyundaiFlags, HyundaiSafetyFlags, Buttons, CarControllerParams, CAR, min_accel
 from opendbc.car.interfaces import CarControllerBase
 
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
@@ -48,6 +48,10 @@ def process_hud_alert(enabled, fingerprint, hud_control):
   return sys_warning, sys_state, left_lane_warning, right_lane_warning
 
 
+SET_SPEED_PERIOD = 0.5  # s between presses of a set-speed button (WhiskersPilot)
+SET_SPEED_COPIES = 25
+
+
 class CarController(CarControllerBase):
   def __init__(self, dbc_names, CP):
     super().__init__(dbc_names, CP)
@@ -61,6 +65,7 @@ class CarController(CarControllerBase):
     self.car_fingerprint = CP.carFingerprint
     self.last_button_frame = 0
     self.cancel_counter = 0
+    self.last_set_speed_frame = 0  # WhiskersPilot
 
   def update(self, CC, CS, now_nanos):
     actuators = CC.actuators
@@ -151,6 +156,8 @@ class CarController(CarControllerBase):
           can_sends.extend([hyundaican.create_clu11(self.packer, self.frame, CS.clu11, Buttons.RES_ACCEL, self.CP)] * 25)
           if (self.frame - self.last_button_frame) * DT_CTRL >= 0.15:
             self.last_button_frame = self.frame
+      elif not CC.cruiseControl.cancel:
+        can_sends.extend(self.set_speed_presses(CC.cruiseControl.setSpeedTarget, CS))  # WhiskersPilot
 
     if self.frame % 2 == 0 and self.CP.openpilotLongitudinalControl:
       # TODO: unclear if this is needed
@@ -173,6 +180,21 @@ class CarController(CarControllerBase):
       can_sends.append(hyundaican.create_frt_radar_opt(self.packer))
 
     return can_sends
+
+  def set_speed_presses(self, set_speed_target, CS):
+    """WhiskersPilot, only with the opt-in safety flag, which panda holds openpilot to as well: press the car's set-speed buttons until its cruise
+    is set to set_speed_target (m/s). One press every half second, and none while the driver presses a button or a pedal."""
+    if not (self.CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.SET_SPEED_BUTTONS) or set_speed_target <= 0 or \
+       not CS.out.cruiseState.enabled or CS.out.gasPressed or CS.out.brakePressed or len(CS.out.buttonEvents):
+      return []
+    to_units = CV.MS_TO_KPH if CS.is_metric else CV.MS_TO_MPH
+    difference = round(set_speed_target * to_units) - round(CS.out.cruiseState.speed * to_units)
+    if difference == 0 or (self.frame - self.last_set_speed_frame) * DT_CTRL < SET_SPEED_PERIOD:
+      return []
+    self.last_set_speed_frame = self.frame
+    button = Buttons.SET_DECEL if difference < 0 else Buttons.RES_ACCEL
+    # sent several times over for the same reason as resume: the car's own button messages arrive in between
+    return [hyundaican.create_clu11(self.packer, self.frame, CS.clu11, button, self.CP)] * SET_SPEED_COPIES
 
   def create_canfd_msgs(self, apply_steer_req, apply_torque, set_speed_in_units, accel, stopping, hud_control, CS, CC):
     can_sends = []
