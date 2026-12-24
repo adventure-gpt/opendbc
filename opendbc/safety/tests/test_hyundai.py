@@ -7,6 +7,7 @@ from opendbc.car.hyundai.values import CarControllerParams, HyundaiSafetyFlags
 from opendbc.car.structs import CarParams
 import opendbc.safety.tests.common as common
 import opendbc.safety.tests.hyundai_common as hyundai_common
+from opendbc.safety.tests.hyundai_common import Buttons
 
 
 class TestHyundaiSafety(hyundai_common.HyundaiButtonBase, common.CarSafetyTest, common.DriverTorqueSteeringSafetyTest, common.SteerRequestCutSafetyTest):
@@ -281,6 +282,12 @@ class TestHyundaiLongitudinalSafetySteerWhileBraking(TestHyundaiLongitudinalSafe
     self._brake(True)
     self._brake(False)
     self.assertFalse(self._steers())
+
+  def test_main_button_while_engaged(self):
+    # as without the option: the main button only matters once it is steering only
+    self._engage()
+    self._rx(self._button_msg(Buttons.NONE, main_button=1))
+    self.assertTrue(self.safety.get_controls_allowed())
 
   def test_ended_by_cancel_and_main(self):
     for button in ({"buttons": Buttons.CANCEL}, {"buttons": Buttons.NONE, "main_button": 1}):

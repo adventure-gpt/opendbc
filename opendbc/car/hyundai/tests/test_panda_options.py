@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 
 from opendbc.can import CANPacker
-from opendbc.car import structs
+from opendbc.car import Bus, structs
 from opendbc.car.hyundai.carcontroller import CarController
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.values import CAR, Buttons, HyundaiSafetyFlags
@@ -15,8 +15,8 @@ SPEED = 20.0  # m/s the cruise is set to
 
 def controller(flag: int) -> CarController:
   CP = CarInterface.get_non_essential_params(CAR.HYUNDAI_SONATA)
-  CP.safetyConfigs[-1].safetyParam |= flag
-  CC = CarController({0: "hyundai_can_generated"}, CP)
+  CP.safetyConfigs[-1].safetyParam |= int(flag)
+  CC = CarController({Bus.pt: "hyundai_can_generated"}, CP)
   CC.frame = 1000
   return CC
 
