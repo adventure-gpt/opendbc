@@ -1,3 +1,5 @@
+import numpy as np
+
 from opendbc.car.crc import CRC8J1850, mk_crc8_fun
 from opendbc.car.hyundai.values import CAR, CarControllerParams, HyundaiFlags
 
@@ -127,21 +129,37 @@ def create_lfahda_mfc(packer, enabled):
 
 BRAKE_JERK = 5.0  # m/s^3
 BRAKE_JERK_STRONG = 10.0  # WhiskersPilot: only for braking harder than ACCEL_MIN
+REAL_LEAD_MIN_ACCEL = -1.0  # WhiskersPilot: the real distance is only sent above this, m/s^2
+OBJ_DIST_MAX = 204.6        # m, what SCC11's signal can hold
+OBJ_REL_SPEED_LIMIT = 160.0  # m/s
 
 
 def create_acc_commands(packer, enabled, accel, upper_jerk, idx, hud_control, set_speed, stopping, long_override, use_fca, CP):
   commands = []
+
+  # WhiskersPilot: the real car ahead instead of the usual one 1 m away, only while the car isn't braking much or stopping. A close object
+  # makes the car's brake controller answer more tightly, and that stays whenever it may matter. Set hud_control.realLeadData to ask for it
+  show_real = hud_control.realLeadData and not stopping and accel > REAL_LEAD_MIN_ACCEL
+  real_distance = float(np.clip(hud_control.leadDistance, 0.0, OBJ_DIST_MAX)) if show_real else 0.0
+  obj_valid, obj_dist, obj_rel_speed = 1, 1, 0  # close lead makes controls tighter
+  if show_real:
+    obj_valid = int(real_distance > 0.0)
+    obj_dist = real_distance if obj_valid else OBJ_DIST_MAX
+    obj_rel_speed = float(np.clip(hud_control.leadRelSpeed, -OBJ_REL_SPEED_LIMIT, OBJ_REL_SPEED_LIMIT)) if obj_valid else 0
+  obj_gap = 2 if hud_control.leadVisible else 0  # 5: >30, m, 4: 25-30 m, 3: 20-25 m, 2: < 20 m, 0: no lead
+  if show_real:
+    obj_gap = 0 if not obj_valid else 2 + int(np.digitize(real_distance, [20.0, 25.0, 30.0]))
 
   scc11_values = {
     "MainMode_ACC": 1,
     "TauGapSet": hud_control.leadDistanceBars,
     "VSetDis": set_speed if enabled else 0,
     "AliveCounterACC": idx % 0x10,
-    "ObjValid": 1, # close lead makes controls tighter
-    "ACC_ObjStatus": 1, # close lead makes controls tighter
+    "ObjValid": obj_valid,
+    "ACC_ObjStatus": obj_valid,
     "ACC_ObjLatPos": 0,
-    "ACC_ObjRelSpd": 0,
-    "ACC_ObjDist": 1, # close lead makes controls tighter
+    "ACC_ObjRelSpd": obj_rel_speed,
+    "ACC_ObjDist": obj_dist,
     }
   commands.append(packer.make_can_msg("SCC11", 0, scc11_values))
 
@@ -167,7 +185,7 @@ def create_acc_commands(packer, enabled, accel, upper_jerk, idx, hud_control, se
     "JerkUpperLimit": upper_jerk, # stock usually is 1.0 but sometimes uses higher values
     "JerkLowerLimit": BRAKE_JERK if accel >= CarControllerParams.ACCEL_MIN else BRAKE_JERK_STRONG, # stock usually is 0.5 but sometimes uses higher values
     "ACCMode": 2 if enabled and long_override else 1 if enabled else 4, # stock will always be 4 instead of 0 after first disengage
-    "ObjGap": 2 if hud_control.leadVisible else 0, # 5: >30, m, 4: 25-30 m, 3: 20-25 m, 2: < 20 m, 0: no lead
+    "ObjGap": obj_gap,
   }
   commands.append(packer.make_can_msg("SCC14", 0, scc14_values))
 
