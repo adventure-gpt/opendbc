@@ -253,7 +253,10 @@ static bool hyundai_tx_hook(const CANPacket_t *msg) {
 
     bool allowed_resume = (button == 1U) && safety.controls_allowed;
     bool allowed_cancel = (button == 4U) && safety.cruise_engaged_prev;
-    if (!(allowed_resume || allowed_cancel)) {
+    // WhiskersPilot: opt-in "set speed down", only while the car's cruise is engaged, and never together with the main button
+    bool allowed_set = safety_setup.hyundai_set_speed_buttons && (button == 2U) && safety.controls_allowed && safety.cruise_engaged_prev &&
+                       !GET_BIT(msg, 3U);
+    if (!(allowed_resume || allowed_cancel || allowed_set)) {
       tx = false;
     }
   }

@@ -390,6 +390,7 @@ struct CarControl {
     cancel @0: Bool;
     resume @1: Bool;
     override @4: Bool;
+    setSpeedTarget @5: Float32;  # WhiskersPilot: m/s the car's own cruise should be set to, 0 leaves it alone
 
     deprecated :group {
       speedOverride @2: Float32;

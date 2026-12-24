@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import itertools
 import random
 import unittest
 
@@ -6,6 +7,7 @@ from opendbc.car.hyundai.values import CarControllerParams, HyundaiSafetyFlags
 from opendbc.car.structs import CarParams
 import opendbc.safety.tests.common as common
 import opendbc.safety.tests.hyundai_common as hyundai_common
+from opendbc.safety.tests.hyundai_common import Buttons
 
 
 class TestHyundaiSafety(hyundai_common.HyundaiButtonBase, common.CarSafetyTest, common.DriverTorqueSteeringSafetyTest, common.SteerRequestCutSafetyTest):
@@ -202,6 +204,35 @@ class TestHyundaiLongitudinalSafetyStrongBraking(TestHyundaiLongitudinalSafety):
     self.safety.set_controls_allowed(True)
     for accel in (-6.0, -3.5, 0):
       self.assertFalse(self._tx(self._accel_msg(accel)))
+
+
+class TestHyundaiSafetySetSpeedButtons(TestHyundaiSafety):
+  """WhiskersPilot: the car's own cruise, and openpilot may also press "set speed down" while it is engaged"""
+  SAFETY_PARAM = HyundaiSafetyFlags.SET_SPEED_BUTTONS
+
+  def test_button_sends(self):
+    for controls_allowed, cruise in itertools.product((False, True), repeat=2):
+      self._rx(self._pcm_status_msg(cruise))
+      self.safety.set_controls_allowed(controls_allowed)
+      self.assertEqual(controls_allowed, self._tx(self._button_msg(Buttons.RESUME)))
+      self.assertEqual(controls_allowed and cruise, self._tx(self._button_msg(Buttons.SET)), (controls_allowed, cruise))
+      self.assertEqual(cruise, self._tx(self._button_msg(Buttons.CANCEL)))
+      self.assertFalse(self._tx(self._button_msg(Buttons.NONE)))
+      self.assertFalse(self._tx(self._button_msg(Buttons.SET, main_button=1)))
+      for button in (0, 3, 5, 6, 7):
+        self.assertFalse(self._tx(self._button_msg(button)))
+
+  def test_off_without_the_flag(self):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, 0)
+    self.safety.init_tests()
+    self._rx(self._pcm_status_msg(True))
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._tx(self._button_msg(Buttons.SET)))
+
+  def test_needs_stock_longitudinal(self):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, HyundaiSafetyFlags.SET_SPEED_BUTTONS | HyundaiSafetyFlags.LONG)
+    self.safety.init_tests()
+    self.assertFalse(self.safety.safety_a.setup.hyundai_set_speed_buttons)
 
 
 class TestHyundaiLongitudinalSafetyRadarInterceptor(TestHyundaiLongitudinalSafety):
