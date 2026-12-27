@@ -3,7 +3,8 @@ import math
 from opendbc.can import CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.interfaces import RadarInterfaceBase
-from opendbc.car.hyundai.values import DBC
+from opendbc.car.hyundai.camera_objects import CameraObjects
+from opendbc.car.hyundai.values import DBC, has_camera_objects
 
 RADAR_START_ADDR = 0x500
 RADAR_MSG_COUNT = 32
@@ -24,6 +25,15 @@ class RadarInterface(RadarInterfaceBase):
     super().__init__(CP)
     self.rcp = None if CP.radarUnavailable else get_radar_can_parser(CP)
     self.trigger_msg = RADAR_START_ADDR + RADAR_MSG_COUNT - 1
+    self.camera = CameraObjects(CP) if self.rcp is None and has_camera_objects(CP) else None  # WhiskersPilot
+
+  def update(self, can_strings):
+    ret = super().update(can_strings)
+    if self.camera is not None:
+      self.camera.update(can_strings)
+      if ret is not None:
+        ret.points = self.camera.current()
+    return ret
 
   def _update(self, rcp, updated_messages):
     ret = structs.RadarData()

@@ -92,6 +92,20 @@ def radar_moved_to_camera_side(CP) -> bool:
   return bool(applies)
 
 
+def use_camera_objects(CP) -> bool:
+  """Take the cars ahead from the car's own camera (camera_objects.py), and return whether that applies: only on the one model whose messages were
+  checked, and not if its radar reports objects itself. Call it before the RadarInterface is made."""
+  applies = CP.carFingerprint == CAR.HYUNDAI_SONATA and CP.radarUnavailable
+  if applies:
+    CP.flags |= HyundaiFlags.CAMERA_OBJECTS.value
+  return bool(applies)
+
+
+def has_camera_objects(CP) -> bool:
+  """Whether radarTracks come from the car's own camera"""
+  return CP.brand == "hyundai" and bool(CP.flags & HyundaiFlags.CAMERA_OBJECTS)
+
+
 # Hyundai/Kia/Genesis SCC (Smart Cruise Control) and steering architecture:
 #
 # CAN cars:
@@ -178,6 +192,7 @@ class HyundaiFlags(IntFlag):
   HAS_BSM = 2 ** 27  # blind spot monitoring
 
   KEEP_RADAR = 2 ** 28  # WhiskersPilot, dynamic: the radar and its AEB stay on next to openpilot longitudinal, see above
+  CAMERA_OBJECTS = 2 ** 29  # WhiskersPilot, a setting: the car's own camera reports objects in place of the radar, see camera_objects.py
 
 
 @dataclass
