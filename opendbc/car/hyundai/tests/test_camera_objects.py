@@ -48,7 +48,8 @@ class Car:
     last = None
     for i in range(3 * cycles):
       self.t += CYCLE // 3
-      last = self.RI.update([(self.t, msgs if i % 3 == 0 else [])]) or last
+      if (data := self.RI.update([(self.t, msgs if i % 3 == 0 else [])])) is not None:
+        last = data
     return last
 
   def see(self, *objects, v: float = 20.0, cycles: int = 4):
