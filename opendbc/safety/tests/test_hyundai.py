@@ -206,6 +206,56 @@ class TestHyundaiLongitudinalSafetyStrongBraking(TestHyundaiLongitudinalSafety):
       self.assertFalse(self._tx(self._accel_msg(accel)))
 
 
+class TestHyundaiSafetyLowSpeedTorque(TestHyundaiSafety, common.VehicleSpeedSafetyTest):
+  """WhiskersPilot: up to 409 below 33.5 mph, the usual 384 from 40 mph on, and nothing else changes"""
+  SAFETY_PARAM = HyundaiSafetyFlags.LOW_SPEED_TORQUE
+  STANDSTILL_THRESHOLD = 12 / 32 / 3.6  # m/s here
+
+  MAX_TORQUE_LOOKUP = CarControllerParams.STEER_MAX_LOW_SPEED
+  DYNAMIC_MAX_TORQUE = True
+
+  def _speed_msg(self, speed):
+    return self.packer.make_can_msg_safety("WHL_SPD11", 0, {"WHL_SPD_%s" % s: speed * 3.6 for s in ("FL", "RR")})
+
+  def test_limits(self):
+    self.safety.set_controls_allowed(True)
+    for speed, limit in ((0, 409), (10, 409), (15, 409), (16, 409), (17.5, 397), (19, 385), (25, 385), (40, 385)):  # with the usual tolerance: 1 m/s and 1 unit
+      self._reset_speed_measurement(speed)
+      for torque in (limit, -limit, limit + 1, -limit - 1):
+        self._set_prev_torque(torque)
+        self.assertEqual(abs(torque) <= limit, self._tx(self._torque_cmd_msg(torque)), (speed, torque))
+
+  def test_one_fast_sample_is_not_enough(self):
+    # the slowest of the last samples counts, so the limit goes down only when all of them are faster, and up with the first slower one
+    self.safety.set_controls_allowed(True)
+    self._reset_speed_measurement(25)
+    self._set_prev_torque(409)
+    self.assertFalse(self._tx(self._torque_cmd_msg(409)))
+    self._rx(self._speed_msg(10))
+    self._set_prev_torque(409)
+    self.assertTrue(self._tx(self._torque_cmd_msg(409)))
+
+  def test_not_with_the_lower_limits(self):
+    for flag, limit in ((HyundaiSafetyFlags.ALT_LIMITS, 270), (HyundaiSafetyFlags.ALT_LIMITS_2, 170), (0, 409)):
+      self.safety.set_safety_hooks(self.SAFETY_MODEL, HyundaiSafetyFlags.LOW_SPEED_TORQUE | flag)
+      self.safety.init_tests()
+      self.safety.set_controls_allowed(True)
+      self._reset_speed_measurement(5)
+      for torque in (limit, limit + 1):
+        self._set_prev_torque(torque)
+        self.assertEqual(torque == limit, self._tx(self._torque_cmd_msg(torque)), (flag, torque))
+
+
+class TestHyundaiLongitudinalSafetyLowSpeedTorque(TestHyundaiLongitudinalSafety):
+  """WhiskersPilot: as on the 2020 Sonata, next to openpilot longitudinal and stronger braking"""
+  SAFETY_PARAM = HyundaiSafetyFlags.LONG | HyundaiSafetyFlags.STRONG_BRAKING | HyundaiSafetyFlags.LOW_SPEED_TORQUE
+  MIN_ACCEL = CarControllerParams.ACCEL_MIN_STRONG
+  STANDSTILL_THRESHOLD = TestHyundaiSafetyLowSpeedTorque.STANDSTILL_THRESHOLD
+  MAX_TORQUE_LOOKUP = CarControllerParams.STEER_MAX_LOW_SPEED
+  DYNAMIC_MAX_TORQUE = True
+  _speed_msg = TestHyundaiSafetyLowSpeedTorque._speed_msg
+
+
 class TestHyundaiSafetySetSpeedButtons(TestHyundaiSafety):
   """WhiskersPilot: the car's own cruise, and openpilot may also press "set speed down" while it is engaged"""
   SAFETY_PARAM = HyundaiSafetyFlags.SET_SPEED_BUTTONS

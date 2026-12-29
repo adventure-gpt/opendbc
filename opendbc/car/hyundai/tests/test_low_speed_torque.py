@@ -1,0 +1,77 @@
+"""WhiskersPilot: more steering torque at low speed, from the car controller through panda's own checks."""
+import unittest
+from types import SimpleNamespace
+
+from opendbc.car import Bus, structs
+from opendbc.car.hyundai.carcontroller import CarController
+from opendbc.car.hyundai.interface import CarInterface
+from opendbc.car.hyundai.values import CAR, CarControllerParams, HyundaiSafetyFlags, allow_low_speed_torque, steer_max
+from opendbc.car.structs import CarParams
+from opendbc.safety.tests.libsafety import libsafety_py
+
+
+def car(model=CAR.HYUNDAI_SONATA, allow=True) -> CarParams:
+  CP = CarInterface.get_non_essential_params(model)
+  if allow:
+    allow_low_speed_torque(CP)
+  return CP
+
+
+class TestLowSpeedTorque(unittest.TestCase):
+  def test_only_this_car(self):
+    self.assertTrue(allow_low_speed_torque(car(allow=False)))
+    for model in (CAR.HYUNDAI_SONATA_LF, CAR.HYUNDAI_SONATA_HYBRID, CAR.KIA_EV6, CAR.HYUNDAI_ELANTRA_2021):
+      CP = car(model, allow=False)
+      before = CP.safetyConfigs[-1].safetyParam
+      self.assertFalse(allow_low_speed_torque(CP))
+      self.assertEqual(CP.safetyConfigs[-1].safetyParam, before)
+
+  def test_steer_max(self):
+    for v, most in ((0.0, 409), (15.0, 409), (16.5, 396), (18.0, 384), (40.0, 384)):
+      self.assertEqual(steer_max(car(), 384, v), most)
+      self.assertEqual(steer_max(car(allow=False), 384, v), 384)
+    self.assertEqual(steer_max(car(), 270, 0.0), 270)  # a car with another limit keeps it
+
+  def drive(self, CP: CarParams, speeds: list[float], torque: float) -> list[int]:
+    """The torque that is sent, every message past panda."""
+    CC = CarController({Bus.pt: "hyundai_can_generated"}, CP)
+    safety = libsafety_py.libsafety
+    safety.set_safety_hooks(CarParams.SafetyModel.hyundai, CP.safetyConfigs[-1].safetyParam)
+    safety.init_tests()
+    safety.set_controls_allowed(True)
+    out = structs.CarState()
+    CS = SimpleNamespace(out=out, lkas11={}, clu11={}, is_metric=False)
+    CC.create_can_msgs = lambda apply_steer_req, apply_torque, *_: [CC.packer.make_can_msg("LKAS11", 0, {"CR_Lkas_StrToqReq": apply_torque,
+                                                                                                             "CF_Lkas_ActToi": apply_steer_req})]
+    sent = []
+    for frame, v in enumerate(speeds):
+      out.vEgoRaw = out.vEgo = v
+      safety.set_timer(frame * 10000)
+      address, data, bus = CC.packer.make_can_msg("WHL_SPD11", 0, {"WHL_SPD_%s" % s: v * 3.6 for s in ("FL", "FR", "RL", "RR")})
+      safety.safety_rx_hook(libsafety_py.make_CANPacket(address, bus, data))
+      control = structs.CarControl(enabled=True, latActive=True, actuators=structs.CarControl.Actuators(torque=torque))
+      actuators, msgs = CC.update(control.as_reader() if hasattr(control, "as_reader") else control, CS, 0)
+      self.assertTrue(all(safety.safety_tx_hook(libsafety_py.make_CANPacket(a, b, d)) for a, d, b in msgs), (frame, v, actuators.torqueOutputCan))
+      sent.append(int(actuators.torqueOutputCan))
+    return sent
+
+  def test_panda_agrees_at_every_speed(self):
+    speeds = [10.0] * 200 + [10.0 + i * 0.03 for i in range(400)] + [22.0 - i * 0.05 for i in range(400)]  # speeding up with 3 m/s^2, braking with 5
+    most = CarControllerParams.STEER_MAX_LOW_SPEED[1][0] / 384
+    for sign in (1, -1):
+      sent = self.drive(car(), speeds, sign * most)
+      self.assertEqual(sent[199], sign * 409)
+      self.assertEqual(sent[599], sign * 384)
+      self.assertEqual(sent[-1], sign * 409)
+      self.assertEqual(max(map(abs, self.drive(car(allow=False), speeds, sign * most))), 384)
+
+  def test_an_ordinary_request_is_the_same(self):
+    speeds = [12.0] * 300
+    self.assertEqual(self.drive(car(), speeds, 0.6), self.drive(car(allow=False), speeds, 0.6))
+
+  def test_the_flag_is_what_panda_reads(self):
+    self.assertTrue(car().safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.LOW_SPEED_TORQUE)
+
+
+if __name__ == "__main__":
+  unittest.main()

@@ -175,6 +175,8 @@ static void hyundai_rx_hook(const CANPacket_t *msg) {
     uint32_t front_left_speed = GET_BYTES_LE(msg, 0, 2) & 0x3FFFU;
     uint32_t rear_right_speed = GET_BYTES_LE(msg, 6, 2) & 0x3FFFU;
     safety.vehicle_moving = (front_left_speed > HYUNDAI_STANDSTILL_THRSLD) || (rear_right_speed > HYUNDAI_STANDSTILL_THRSLD);
+    // WhiskersPilot: only the limits for steering at low speed read it. 1/32 km/h for each wheel
+    UPDATE_VEHICLE_SPEED((float)(front_left_speed + rear_right_speed) / 64.0f * KPH_TO_MS);
   }
 
   if (msg_matches(msg, 0x394U, 0U)) {
@@ -186,6 +188,27 @@ static bool hyundai_tx_hook(const CANPacket_t *msg) {
   const TorqueSteeringLimits HYUNDAI_STEERING_LIMITS = HYUNDAI_LIMITS(384, 3, 7);
   const TorqueSteeringLimits HYUNDAI_STEERING_LIMITS_ALT = HYUNDAI_LIMITS(270, 2, 3);
   const TorqueSteeringLimits HYUNDAI_STEERING_LIMITS_ALT_2 = HYUNDAI_LIMITS(170, 2, 3);
+
+  // WhiskersPilot: opt-in, set by the driver (HyundaiSafetyFlags.LOW_SPEED_TORQUE), for turns and tight bends. Older Hyundai and Kia EPS units were
+  // found to fault beyond 409. Everything else, the driver's say included, is as with the usual limits, and so is the torque from 40 mph on
+  const TorqueSteeringLimits HYUNDAI_STEERING_LIMITS_LOW_SPEED = {
+    .max_torque = 409,
+    .dynamic_max_torque = true,
+    .max_torque_lookup = {
+      {15.0f, 18.0f, 18.0f},
+      {409.0f, 384.0f, 384.0f},
+    },
+    .max_rate_up = 3,
+    .max_rate_down = 7,
+    .max_rt_delta = 112,
+    .driver_torque_allowance = 50,
+    .driver_torque_multiplier = 2,
+    .type = TorqueDriverLimited,
+    .min_valid_request_frames = 89,
+    .max_invalid_request_frames = 2,
+    .min_valid_request_rt_interval = 810000,
+    .has_steer_req_tolerance = true,
+  };
 
   bool tx = true;
 
@@ -233,7 +256,8 @@ static bool hyundai_tx_hook(const CANPacket_t *msg) {
     bool steer_req = GET_BIT(msg, 27U);
 
     const TorqueSteeringLimits limits = safety_setup.hyundai_alt_limits_2 ? HYUNDAI_STEERING_LIMITS_ALT_2 :
-                                        safety_setup.hyundai_alt_limits ? HYUNDAI_STEERING_LIMITS_ALT : HYUNDAI_STEERING_LIMITS;
+                                        safety_setup.hyundai_alt_limits ? HYUNDAI_STEERING_LIMITS_ALT :
+                                        safety_setup.hyundai_low_speed_torque ? HYUNDAI_STEERING_LIMITS_LOW_SPEED : HYUNDAI_STEERING_LIMITS;
 
     if (steer_torque_cmd_checks(desired_torque, steer_req, limits)) {
       tx = false;

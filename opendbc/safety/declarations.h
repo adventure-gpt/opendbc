@@ -376,6 +376,7 @@ typedef struct {
   bool hyundai_strong_braking;
   bool hyundai_radar_interceptor;
   bool hyundai_set_speed_buttons;
+  bool hyundai_low_speed_torque;
 
   bool nissan_alt_eps;
 

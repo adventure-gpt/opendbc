@@ -2,6 +2,8 @@ import re
 from dataclasses import dataclass, field
 from enum import IntFlag
 
+import numpy as np
+
 from opendbc.car import Bus, CarSpecs, DbcDict, PlatformConfig, Platforms, uds
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.structs import CarParams
@@ -15,6 +17,7 @@ class CarControllerParams:
   ACCEL_MIN = -3.5 # m/s^2
   ACCEL_MAX = 2.0 # m/s^2
   ACCEL_MIN_STRONG = -6.0  # m/s^2, WhiskersPilot: only with HyundaiSafetyFlags.STRONG_BRAKING
+  STEER_MAX_LOW_SPEED = [15., 18.], [409, 384]  # m/s, WhiskersPilot: only with HyundaiSafetyFlags.LOW_SPEED_TORQUE
 
   def __init__(self, CP):
     self.STEER_DELTA_UP = 3
@@ -68,6 +71,7 @@ class HyundaiSafetyFlags(IntFlag):
   FCEV_GAS = 256
   ALT_LIMITS_2 = 512
   # WhiskersPilot, kept clear of the bits upstream is likely to use next
+  LOW_SPEED_TORQUE = 2048  # opt-in, not with ALT_LIMITS, ALT_LIMITS_2 or CAN FD
   SET_SPEED_BUTTONS = 4096  # opt-in, needs stock longitudinal
   STRONG_BRAKING = 8192
   RADAR_INTERCEPTOR = 16384
@@ -78,6 +82,22 @@ def min_accel(CP) -> float:
   strong = len(CP.safetyConfigs) > 0 and CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.STRONG_BRAKING and \
            CP.openpilotLongitudinalControl and not CP.flags & HyundaiFlags.CANFD
   return CarControllerParams.ACCEL_MIN_STRONG if strong else CarControllerParams.ACCEL_MIN
+
+
+def allow_low_speed_torque(CP) -> bool:
+  """Set CarParams up for a little more steering torque below 40 mph, and return whether that applies: only on the one model it was measured on. Up to its
+  usual limit the 2020 Sonata's steering motor follows the command in proportion. Call it before the CarInterface is made."""
+  applies = CP.carFingerprint == CAR.HYUNDAI_SONATA and len(CP.safetyConfigs) > 0
+  if applies:
+    CP.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.LOW_SPEED_TORQUE.value
+  return bool(applies)
+
+
+def steer_max(CP, usual: int, v_ego: float) -> int:
+  """The most steering torque at this speed. usual: CarControllerParams.STEER_MAX. Read from the parameter panda gets, so the two always agree"""
+  if len(CP.safetyConfigs) == 0 or not CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.LOW_SPEED_TORQUE or usual != CarControllerParams.STEER_MAX_LOW_SPEED[1][-1]:
+    return usual
+  return int(np.interp(v_ego, *CarControllerParams.STEER_MAX_LOW_SPEED))
 
 
 def radar_moved_to_camera_side(CP) -> bool:
