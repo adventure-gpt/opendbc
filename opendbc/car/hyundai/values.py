@@ -106,6 +106,19 @@ def has_camera_objects(CP) -> bool:
   return CP.brand == "hyundai" and bool(CP.flags & HyundaiFlags.CAMERA_OBJECTS)
 
 
+def use_radar_lead(CP) -> bool:
+  """Take the car that the radar's own cruise follows (radar_lead.py), and return whether that applies: only where the radar stays on next to openpilot
+  longitudinal, and only if it doesn't report all its objects anyway. Call it before the RadarInterface is made."""
+  applies = CP.brand == "hyundai" and CP.flags & HyundaiFlags.KEEP_RADAR and CP.openpilotLongitudinalControl and CP.radarUnavailable
+  if applies:
+    CP.flags |= HyundaiFlags.RADAR_LEAD.value
+  return bool(applies)
+
+
+def has_radar_lead(CP) -> bool:
+  return CP.brand == "hyundai" and bool(CP.flags & HyundaiFlags.RADAR_LEAD)
+
+
 # Hyundai/Kia/Genesis SCC (Smart Cruise Control) and steering architecture:
 #
 # CAN cars:
@@ -193,6 +206,7 @@ class HyundaiFlags(IntFlag):
 
   KEEP_RADAR = 2 ** 28  # WhiskersPilot, dynamic: the radar and its AEB stay on next to openpilot longitudinal, see above
   CAMERA_OBJECTS = 2 ** 29  # WhiskersPilot, a setting: the car's own camera reports objects in place of the radar, see camera_objects.py
+  RADAR_LEAD = 2 ** 30  # WhiskersPilot, a setting: next to KEEP_RADAR, the car that the radar's own cruise follows, see radar_lead.py
 
 
 @dataclass

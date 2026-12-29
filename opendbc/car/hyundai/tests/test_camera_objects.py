@@ -96,7 +96,7 @@ class TestCameraObjects(unittest.TestCase):
       track = car.see(*objects).points[0].trackId
       self.assertNotIn(track, ids, change)
       ids.add(track)
-    self.assertEqual(car.see().points, [])
+    self.assertEqual(len(car.see().points), 0)
     self.assertNotIn(car.see((8, 80.0, 0.0, 25.0)).points[0].trackId, ids, "it was gone in between")
 
   def test_missing_messages(self):
@@ -106,13 +106,13 @@ class TestCameraObjects(unittest.TestCase):
       car = Car()
       self.assertEqual(len(car.see(lead).points), 1)
       data = car.run(msgs, 15)
-      self.assertEqual((data.points, data.errors.canError), ([], False), stops)
+      self.assertEqual((len(data.points), data.errors.canError), (0, False), stops)
       self.assertEqual(len(car.see(lead).points), 1, "and back again")
     car = Car()
-    self.assertEqual(car.run(car.frames([lead], 20.0)[1:], 10).points, [], "without the wheel speeds")
+    self.assertEqual(len(car.run(car.frames([lead], 20.0)[1:], 10).points), 0, "without the wheel speeds")
 
   def test_nonsense(self):
-    self.assertEqual(Car().see((1, 30.0, 0.0, 104.0), (0, 40.0, 0.0, 10.0)).points, [])
+    self.assertEqual(len(Car().see((1, 30.0, 0.0, 104.0), (0, 40.0, 0.0, 10.0)).points), 0)
 
   def test_only_where_it_was_checked(self):
     """Other models use these addresses for something else, and a radar that reports objects itself is better"""
