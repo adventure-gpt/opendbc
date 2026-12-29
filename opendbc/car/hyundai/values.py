@@ -94,10 +94,11 @@ def allow_low_speed_torque(CP) -> bool:
 
 
 def steer_max(CP, usual: int, v_ego: float) -> int:
-  """The most steering torque at this speed. usual: CarControllerParams.STEER_MAX. Read from the parameter panda gets, so the two always agree"""
-  if len(CP.safetyConfigs) == 0 or not CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.LOW_SPEED_TORQUE or usual != CarControllerParams.STEER_MAX_LOW_SPEED[1][-1]:
+  """The most steering torque at this speed. usual: CarControllerParams.STEER_MAX. Read from the parameter panda gets, so the two always agree."""
+  speeds, torques = CarControllerParams.STEER_MAX_LOW_SPEED
+  if usual != torques[-1] or len(CP.safetyConfigs) == 0 or not CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.LOW_SPEED_TORQUE:
     return usual
-  return int(np.interp(v_ego, *CarControllerParams.STEER_MAX_LOW_SPEED))
+  return int(np.interp(v_ego, speeds, torques))
 
 
 def radar_moved_to_camera_side(CP) -> bool:
