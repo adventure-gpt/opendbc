@@ -5,7 +5,9 @@ from types import SimpleNamespace
 from opendbc.car import Bus, structs
 from opendbc.car.hyundai.carcontroller import CarController
 from opendbc.car.hyundai.interface import CarInterface
-from opendbc.car.hyundai.values import CAR, CarControllerParams, HyundaiSafetyFlags, allow_low_speed_torque, steer_max
+from opendbc.car.hyundai.values import CAR, CarControllerParams, HyundaiSafetyFlags, allow_low_speed_torque, allow_low_speed_torque_rate, \
+                                       steer_delta_up, steer_max
+from opendbc.car.interfaces import get_torque_params
 from opendbc.car.structs import CarParams
 from opendbc.safety.tests.libsafety import libsafety_py
 
@@ -71,6 +73,39 @@ class TestLowSpeedTorque(unittest.TestCase):
 
   def test_the_flag_is_what_panda_reads(self):
     self.assertTrue(car().safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.LOW_SPEED_TORQUE)
+
+
+class TestLowSpeedTorqueRate(unittest.TestCase):
+  drive = TestLowSpeedTorque.drive
+
+  def car(self, more_torque=False):
+    CP = car(allow=more_torque)
+    self.assertTrue(allow_low_speed_torque_rate(CP))
+    return CP
+
+  def test_only_this_car(self):
+    for model in (CAR.HYUNDAI_SONATA_LF, CAR.HYUNDAI_SONATA_HYBRID, CAR.KIA_EV6):
+      self.assertFalse(allow_low_speed_torque_rate(car(model, allow=False)))
+    for v, rate in ((0., 4), (14.9, 4), (15., 3), (30., 3)):
+      self.assertEqual(steer_delta_up(self.car(), 3, v), rate)
+      self.assertEqual(steer_delta_up(car(), 3, v), 3)
+
+  def test_full_torque_sooner(self):
+    usual, faster = self.drive(car(allow=False), [8.] * 150, 1.), self.drive(self.car(), [8.] * 150, 1.)
+    self.assertEqual((usual.index(384), faster.index(384)), (127, 95))
+    self.assertEqual(self.drive(car(allow=False), [20.] * 150, 1.), self.drive(self.car(), [20.] * 150, 1.))  # the same at speed
+
+  def test_panda_agrees_at_every_speed(self):
+    # hard steps from side to side, past 15 and 16 m/s in both directions
+    speeds = [12. + i * 0.03 for i in range(250)] + [19.5 - i * 0.06 for i in range(250)]
+    for more_torque in (False, True):
+      for torque in (1., -1.):
+        self.drive(self.car(more_torque), speeds, torque)
+
+  def test_within_the_jerk_limit_of_every_car(self):
+    # what test_lateral_limits.py asks of the usual rates, without its tolerance
+    most_accel = get_torque_params()[CAR.HYUNDAI_SONATA]["MAX_LAT_ACCEL_MEASURED"]
+    self.assertLess(CarControllerParams.STEER_DELTA_UP_LOW_SPEED / 384 * 100 * most_accel, 2.5)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,8 @@ class CarControllerParams:
   ACCEL_MIN = -3.5 # m/s^2
   ACCEL_MAX = 2.0 # m/s^2
   ACCEL_MIN_STRONG = -6.0  # m/s^2, WhiskersPilot: only with HyundaiSafetyFlags.STRONG_BRAKING
+  STEER_DELTA_UP_LOW_SPEED = 4  # WhiskersPilot: below STEER_DELTA_UP_SPEED, only with HyundaiSafetyFlags.LOW_SPEED_TORQUE_RATE
+  STEER_DELTA_UP_SPEED = 15.  # m/s. panda allows it up to 1 m/s more
   STEER_MAX_LOW_SPEED = [15., 18.], [409, 384]  # m/s, WhiskersPilot: only with HyundaiSafetyFlags.LOW_SPEED_TORQUE
 
   def __init__(self, CP):
@@ -71,6 +73,7 @@ class HyundaiSafetyFlags(IntFlag):
   FCEV_GAS = 256
   ALT_LIMITS_2 = 512
   # WhiskersPilot, kept clear of the bits upstream is likely to use next
+  LOW_SPEED_TORQUE_RATE = 1024  # opt-in, not with ALT_LIMITS, ALT_LIMITS_2 or CAN FD. The bit upstream would take next: check after a sync
   LOW_SPEED_TORQUE = 2048  # opt-in, not with ALT_LIMITS, ALT_LIMITS_2 or CAN FD
   SET_SPEED_BUTTONS = 4096  # opt-in, needs stock longitudinal
   STRONG_BRAKING = 8192
@@ -91,6 +94,22 @@ def allow_low_speed_torque(CP) -> bool:
   if applies:
     CP.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.LOW_SPEED_TORQUE.value
   return bool(applies)
+
+
+def allow_low_speed_torque_rate(CP) -> bool:
+  """Set CarParams up for steering torque that rises a third faster at low speed, and return whether that applies: only the 2020 Sonata.
+  Call it before the CarInterface is made."""
+  applies = CP.carFingerprint == CAR.HYUNDAI_SONATA and len(CP.safetyConfigs) > 0
+  if applies:
+    CP.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.LOW_SPEED_TORQUE_RATE.value
+  return bool(applies)
+
+
+def steer_delta_up(CP, usual: int, v_ego: float) -> int:
+  """The most the steering torque may rise per message at this speed. usual: CarControllerParams.STEER_DELTA_UP of this car."""
+  allowed = len(CP.safetyConfigs) > 0 and CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.LOW_SPEED_TORQUE_RATE and \
+            CP.carFingerprint == CAR.HYUNDAI_SONATA
+  return CarControllerParams.STEER_DELTA_UP_LOW_SPEED if allowed and v_ego < CarControllerParams.STEER_DELTA_UP_SPEED else usual
 
 
 def steer_max(CP, usual: int, v_ego: float) -> int:

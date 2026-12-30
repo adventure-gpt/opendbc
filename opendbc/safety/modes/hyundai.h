@@ -255,9 +255,16 @@ static bool hyundai_tx_hook(const CANPacket_t *msg) {
     int desired_torque = from_offset((GET_BYTES_LE(msg, 0, 4) >> 16) & 0x7ffU, 1024);
     bool steer_req = GET_BIT(msg, 27U);
 
-    const TorqueSteeringLimits limits = safety_setup.hyundai_alt_limits_2 ? HYUNDAI_STEERING_LIMITS_ALT_2 :
+    TorqueSteeringLimits limits = safety_setup.hyundai_alt_limits_2 ? HYUNDAI_STEERING_LIMITS_ALT_2 :
                                         safety_setup.hyundai_alt_limits ? HYUNDAI_STEERING_LIMITS_ALT :
                                         safety_setup.hyundai_low_speed_torque ? HYUNDAI_STEERING_LIMITS_LOW_SPEED : HYUNDAI_STEERING_LIMITS;
+
+    // WhiskersPilot: opt-in, set by the driver (HyundaiSafetyFlags.LOW_SPEED_TORQUE_RATE). 4 instead of 3 per message is 2.2 m/s^3 sideways on the 2020
+    // Sonata, within the 2.5 that opendbc holds every car to. The check over 250 ms keeps its usual share of slack for messages that come in bunches
+    if (safety_setup.hyundai_low_speed_torque_rate && (vehicle_speed_ms(safety.vehicle_speed.min) < 16.0f)) {
+      limits.max_rate_up = 4;
+      limits.max_rt_delta = 150;
+    }
 
     if (steer_torque_cmd_checks(desired_torque, steer_req, limits)) {
       tx = false;
