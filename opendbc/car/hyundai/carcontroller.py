@@ -5,7 +5,8 @@ from opendbc.car.lateral import apply_driver_steer_torque_limits, common_fault_a
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.hyundaicanfd import CanBus
-from opendbc.car.hyundai.values import HyundaiFlags, HyundaiSafetyFlags, Buttons, CarControllerParams, CAR, min_accel, steer_max, steers_after_braking
+from opendbc.car.hyundai.values import HyundaiFlags, HyundaiSafetyFlags, Buttons, CarControllerParams, CAR, min_accel, steer_delta_up, steer_max, \
+                                       steers_after_braking
 from opendbc.car.interfaces import CarControllerBase
 
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
@@ -58,6 +59,7 @@ class CarController(CarControllerBase):
     self.CAN = CanBus(CP)
     self.params = CarControllerParams(CP)
     self.packer = CANPacker(dbc_names[Bus.pt])
+    self.usual_steer_delta_up = self.params.STEER_DELTA_UP  # WhiskersPilot
     self.angle_limit_counter = 0
 
     self.accel_last = 0
@@ -75,6 +77,7 @@ class CarController(CarControllerBase):
 
     # steering torque
     new_torque = int(round(actuators.torque * self.params.STEER_MAX))  # WhiskersPilot: up to 409 / 384 at low speed, if the driver chose that
+    self.params.STEER_DELTA_UP = steer_delta_up(self.CP, self.usual_steer_delta_up, CS.out.vEgoRaw)  # WhiskersPilot
     apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorque, self.params,
                                                     steer_max(self.CP, self.params.STEER_MAX, CS.out.vEgoRaw))
 

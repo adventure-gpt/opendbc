@@ -47,6 +47,10 @@ static void hyundai_common_init(uint16_t param) {
   const uint16_t HYUNDAI_PARAM_LOW_SPEED_TORQUE = 2048;
   safety_setup.hyundai_low_speed_torque = !safety_setup.hyundai_alt_limits && !safety_setup.hyundai_alt_limits_2 && GET_FLAG(param, HYUNDAI_PARAM_LOW_SPEED_TORQUE);
 
+  // WhiskersPilot: opt-in, steering torque that rises faster at low speed
+  const uint16_t HYUNDAI_PARAM_LOW_SPEED_TORQUE_RATE = 1024;
+  safety_setup.hyundai_low_speed_torque_rate = !safety_setup.hyundai_alt_limits && !safety_setup.hyundai_alt_limits_2 && GET_FLAG(param, HYUNDAI_PARAM_LOW_SPEED_TORQUE_RATE);
+
   // WhiskersPilot: opt-in, and only meaningful with the car's own cruise control
   const uint16_t HYUNDAI_PARAM_SET_SPEED_BUTTONS = 4096;
   safety_setup.hyundai_set_speed_buttons = !safety_setup.hyundai_longitudinal && GET_FLAG(param, HYUNDAI_PARAM_SET_SPEED_BUTTONS);
