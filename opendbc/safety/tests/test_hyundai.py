@@ -264,7 +264,8 @@ class TestHyundaiSafetySteeringLotTest(TestHyundaiSafetyLowSpeedTorque):
     flag = HyundaiSafetyFlags.STEERING_LOT_TEST
     for param, limit in ((flag, 512), (flag | HyundaiSafetyFlags.LOW_SPEED_TORQUE, 512), (flag | HyundaiSafetyFlags.ALT_LIMITS, 270),
                          (flag | HyundaiSafetyFlags.ALT_LIMITS_2, 170), (0, 384), (HyundaiSafetyFlags.LOW_SPEED_TORQUE, 409),
-                         (HyundaiSafetyFlags.LOW_SPEED_TORQUE_RATE, 384)):
+                         (HyundaiSafetyFlags.LOW_SPEED_TORQUE_RATE, 384), (32768, 384), (0xFFFF & ~flag & ~HyundaiSafetyFlags.ALT_LIMITS &
+                          ~HyundaiSafetyFlags.ALT_LIMITS_2, 409)):  # no other bit allows it
       self.safety.set_safety_hooks(self.SAFETY_MODEL, param)
       self.safety.init_tests()
       self.safety.set_controls_allowed(True)

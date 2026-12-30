@@ -51,8 +51,8 @@ static void hyundai_common_init(uint16_t param) {
   const uint16_t HYUNDAI_PARAM_LOW_SPEED_TORQUE_RATE = 1024;
   safety_setup.hyundai_low_speed_torque_rate = !safety_setup.hyundai_alt_limits && !safety_setup.hyundai_alt_limits_2 && GET_FLAG(param, HYUNDAI_PARAM_LOW_SPEED_TORQUE_RATE);
 
-  // WhiskersPilot: for one session on an empty lot, never for driving
-  const uint16_t HYUNDAI_PARAM_STEERING_LOT_TEST = 32768;
+  // WhiskersPilot: for one session on an empty lot, never for driving. The bit is CANFD_ALT_BUTTONS on CAN FD cars, whose steering checks don't read this
+  const uint16_t HYUNDAI_PARAM_STEERING_LOT_TEST = 32;
   safety_setup.hyundai_steering_lot_test = !safety_setup.hyundai_alt_limits && !safety_setup.hyundai_alt_limits_2 && GET_FLAG(param, HYUNDAI_PARAM_STEERING_LOT_TEST);
 
   // WhiskersPilot: opt-in, and only meaningful with the car's own cruise control

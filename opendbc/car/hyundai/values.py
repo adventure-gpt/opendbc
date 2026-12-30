@@ -79,7 +79,9 @@ class HyundaiSafetyFlags(IntFlag):
   SET_SPEED_BUTTONS = 4096  # opt-in, needs stock longitudinal
   STRONG_BRAKING = 8192
   RADAR_INTERCEPTOR = 16384
-  STEERING_LOT_TEST = 32768  # one session on an empty lot, never for driving. Not with ALT_LIMITS, ALT_LIMITS_2 or CAN FD
+  # one session on an empty lot, never for driving. Not with ALT_LIMITS, ALT_LIMITS_2 or CAN FD. No bit is free: this is CANFD_ALT_BUTTONS, which means
+  # nothing to cars without CAN FD. 32768 belongs to steering after braking on another branch and must never allow this
+  STEERING_LOT_TEST = 32
 
 
 def min_accel(CP) -> float:
