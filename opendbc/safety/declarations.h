@@ -295,6 +295,11 @@ typedef struct {
   uint8_t cruise_button_prev;
   bool safety_rx_checks_invalid;
 
+  // WhiskersPilot: opt-in "steer after braking". The mode sets the option, only a brake press while controls were allowed sets lateral_only,
+  // and anything else that ends controls ends it too
+  bool lateral_after_braking_option;
+  bool lateral_only;
+
   // for safety modes with torque steering control
   int desired_torque_last;       // last desired steer torque
   int rt_torque_last;            // last desired torque for real time check

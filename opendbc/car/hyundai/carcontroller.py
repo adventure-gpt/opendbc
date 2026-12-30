@@ -5,7 +5,7 @@ from opendbc.car.lateral import apply_driver_steer_torque_limits, common_fault_a
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.hyundaicanfd import CanBus
-from opendbc.car.hyundai.values import HyundaiFlags, HyundaiSafetyFlags, Buttons, CarControllerParams, CAR, min_accel, steer_max
+from opendbc.car.hyundai.values import HyundaiFlags, HyundaiSafetyFlags, Buttons, CarControllerParams, CAR, min_accel, steer_max, steers_after_braking
 from opendbc.car.interfaces import CarControllerBase
 
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
@@ -66,6 +66,8 @@ class CarController(CarControllerBase):
     self.last_button_frame = 0
     self.cancel_counter = 0
     self.last_set_speed_frame = 0  # WhiskersPilot
+    self.steers_after_braking = steers_after_braking(CP)  # WhiskersPilot
+    self.braked = False
 
   def update(self, CC, CS, now_nanos):
     actuators = CC.actuators
@@ -94,6 +96,10 @@ class CarController(CarControllerBase):
     set_speed_in_units = hud_control.setSpeed * (CV.MS_TO_KPH if CS.is_metric else CV.MS_TO_MPH)
 
     can_sends = []
+
+    # WhiskersPilot: with "steer after braking" the car is told what it is told today, that the driver's brake ended the cruise control. Otherwise it would
+    # hear of a cruise control that goes on, overridden, with the brake pressed. That lasts until openpilot has the speed again
+    self.braked = self.steers_after_braking and CC.enabled and not CC.longActive and (self.braked or CS.out.brakePressed)
 
     # *** common hyundai stuff ***
 
@@ -164,7 +170,7 @@ class CarController(CarControllerBase):
       # TODO: unclear if this is needed
       jerk = 3.0 if actuators.longControlState == LongCtrlState.pid else 1.0
       use_fca = self.CP.flags & HyundaiFlags.USE_FCA.value
-      can_sends.extend(hyundaican.create_acc_commands(self.packer, CC.enabled, accel, jerk, int(self.frame / 2),
+      can_sends.extend(hyundaican.create_acc_commands(self.packer, CC.enabled and not self.braked, accel, jerk, int(self.frame / 2),
                                                       hud_control, set_speed_in_units, stopping,
                                                       CC.cruiseControl.override, use_fca, self.CP))
 

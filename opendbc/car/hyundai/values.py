@@ -75,6 +75,7 @@ class HyundaiSafetyFlags(IntFlag):
   SET_SPEED_BUTTONS = 4096  # opt-in, needs stock longitudinal
   STRONG_BRAKING = 8192
   RADAR_INTERCEPTOR = 16384
+  STEER_AFTER_BRAKING = 32768  # opt-in, needs openpilot longitudinal, not with CAN FD
 
 
 def min_accel(CP) -> float:
@@ -82,6 +83,20 @@ def min_accel(CP) -> float:
   strong = len(CP.safetyConfigs) > 0 and CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.STRONG_BRAKING and \
            CP.openpilotLongitudinalControl and not CP.flags & HyundaiFlags.CANFD
   return CarControllerParams.ACCEL_MIN_STRONG if strong else CarControllerParams.ACCEL_MIN
+
+
+def allow_steer_after_braking(CP) -> bool:
+  """Set CarParams up so that the brake ends the speed control only, and return whether that applies: where openpilot has the gas and the brake, because
+  the car's own cruise ends everything by itself. Call it before the CarInterface is made."""
+  applies = CP.brand == "hyundai" and CP.openpilotLongitudinalControl and len(CP.safetyConfigs) > 0 and not CP.flags & HyundaiFlags.CANFD
+  if applies:
+    CP.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.STEER_AFTER_BRAKING.value
+  return bool(applies)
+
+
+def steers_after_braking(CP) -> bool:
+  return CP.brand == "hyundai" and CP.openpilotLongitudinalControl and len(CP.safetyConfigs) > 0 and not CP.flags & HyundaiFlags.CANFD and \
+         bool(CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.STEER_AFTER_BRAKING)
 
 
 def allow_low_speed_torque(CP) -> bool:

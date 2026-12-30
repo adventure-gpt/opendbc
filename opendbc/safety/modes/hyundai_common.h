@@ -87,6 +87,11 @@ static void hyundai_common_cruise_buttons_check(const uint8_t cruise_button, con
       exit_controls();
     }
 
+    // WhiskersPilot: the main button ends "steering only", there is no other control left to end
+    if (main_button && safety.lateral_only) {
+      exit_controls();
+    }
+
     safety.cruise_button_prev = cruise_button;
   }
 }

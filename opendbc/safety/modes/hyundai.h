@@ -314,6 +314,10 @@ static safety_config hyundai_init(uint16_t param) {
   hyundai_common_init(param);
   safety_setup.hyundai_legacy = false;
 
+  // WhiskersPilot: opt-in "steer after braking", only where openpilot controls the speed: the car's own cruise ends on the brake by itself
+  const uint16_t HYUNDAI_PARAM_STEER_AFTER_BRAKING = 32768;
+  safety.lateral_after_braking_option = safety_setup.hyundai_longitudinal && GET_FLAG(param, HYUNDAI_PARAM_STEER_AFTER_BRAKING);
+
   safety_config ret;
   if (safety_setup.hyundai_longitudinal) {
     // Use CLU11 (buttons) to manage controls allowed instead of SCC cruise state
