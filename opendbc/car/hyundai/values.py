@@ -20,6 +20,7 @@ class CarControllerParams:
   STEER_DELTA_UP_LOW_SPEED = 4  # WhiskersPilot: below STEER_DELTA_UP_SPEED, only with HyundaiSafetyFlags.LOW_SPEED_TORQUE_RATE
   STEER_DELTA_UP_SPEED = 15.  # m/s. panda allows it up to 1 m/s more
   STEER_MAX_LOW_SPEED = [15., 18.], [409, 384]  # m/s, WhiskersPilot: only with HyundaiSafetyFlags.LOW_SPEED_TORQUE
+  STEER_MAX_LOT_TEST = [7.9, 12.4], [512, 384]  # m/s, WhiskersPilot: only with HyundaiSafetyFlags.STEERING_LOT_TEST. panda: 1 m/s more, 20 and 30 mph
 
   def __init__(self, CP):
     self.STEER_DELTA_UP = 3
@@ -78,6 +79,7 @@ class HyundaiSafetyFlags(IntFlag):
   SET_SPEED_BUTTONS = 4096  # opt-in, needs stock longitudinal
   STRONG_BRAKING = 8192
   RADAR_INTERCEPTOR = 16384
+  STEERING_LOT_TEST = 32768  # one session on an empty lot, never for driving. Not with ALT_LIMITS, ALT_LIMITS_2 or CAN FD
 
 
 def min_accel(CP) -> float:
@@ -112,8 +114,24 @@ def steer_delta_up(CP, usual: int, v_ego: float) -> int:
   return CarControllerParams.STEER_DELTA_UP_LOW_SPEED if allowed and v_ego < CarControllerParams.STEER_DELTA_UP_SPEED else usual
 
 
+def allow_steering_lot_test(CP) -> bool:
+  """Set CarParams up for the steps up to 512 on an empty lot, and return whether that applies: only the 2020 Sonata.
+  Call it before the CarInterface is made."""
+  applies = CP.carFingerprint == CAR.HYUNDAI_SONATA and len(CP.safetyConfigs) > 0
+  if applies:
+    CP.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.STEERING_LOT_TEST.value
+  return bool(applies)
+
+
+def steering_lot_test(CP) -> bool:
+  return CP.carFingerprint == CAR.HYUNDAI_SONATA and len(CP.safetyConfigs) > 0 and \
+         bool(CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.STEERING_LOT_TEST)
+
+
 def steer_max(CP, usual: int, v_ego: float) -> int:
   """The most steering torque at this speed. usual: CarControllerParams.STEER_MAX. Read from the parameter panda gets, so the two always agree."""
+  if steering_lot_test(CP):
+    return int(np.interp(v_ego, *CarControllerParams.STEER_MAX_LOT_TEST))
   speeds, torques = CarControllerParams.STEER_MAX_LOW_SPEED
   if usual != torques[-1] or len(CP.safetyConfigs) == 0 or not CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.LOW_SPEED_TORQUE:
     return usual
