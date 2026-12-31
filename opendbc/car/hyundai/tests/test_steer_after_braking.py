@@ -68,6 +68,20 @@ class TestSteerAfterBraking(unittest.TestCase):
     for brake in (True, True, False):
       self.assertEqual(drive.step(brake=brake, long_active=False)[:2], (0, 4))
 
+  def test_a_short_tap_of_the_brake(self):
+    # openpilot's answer to the pedal comes when the foot is off again
+    for tap in (1, 2, 3):
+      for late in (0, 1, 3):
+        drive = Drive(sonata())
+        drive.step()
+        for _ in range(tap):
+          drive.step(brake=True)
+        for _ in range(late):
+          self.assertEqual(drive.step()[:2], (1, 1))
+        for _ in range(30):
+          self.assertEqual(drive.step(long_active=False)[:2], (0, 4), (tap, late))
+        self.assertEqual(drive.step()[:2], (1, 1))
+
   def test_the_gas_is_as_it_was(self):
     drive = Drive(sonata())
     drive.step()

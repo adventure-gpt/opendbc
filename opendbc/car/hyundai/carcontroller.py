@@ -22,6 +22,7 @@ MAX_ANGLE_CONSECUTIVE_FRAMES = 2
 # and triggers the "SCC Conditions Not Met" alert. Delaying the button send lets factory SCC disengage
 # naturally on brake press. We send ~100 ms later if it fails to do so, or if we want to cancel for another reason.
 CANCEL_BUTTON_DELAY_FRAMES = 10
+BRAKE_TAP_FRAMES = 20  # WhiskersPilot: longActive follows the brake pedal a few steps later, a short tap is over by then
 
 
 def process_hud_alert(enabled, fingerprint, hud_control):
@@ -68,6 +69,7 @@ class CarController(CarControllerBase):
     self.cancel_counter = 0
     self.last_set_speed_frame = 0  # WhiskersPilot
     self.braked = False  # WhiskersPilot
+    self.last_brake_frame = -BRAKE_TAP_FRAMES
 
   def update(self, CC, CS, now_nanos):
     actuators = CC.actuators
@@ -101,7 +103,9 @@ class CarController(CarControllerBase):
     # WhiskersPilot: with "steer after braking" the car is told what it is told today, that the driver's brake ended the cruise control. Otherwise it would
     # hear of a cruise control that goes on, overridden (2), with the brake pressed, and it opened the throttle fully against the driver's brake: three times
     # on 2026-12-31. So this doesn't ask for the option, which card only sets after this is made. It lasts until openpilot has the speed again
-    self.braked = CC.enabled and not CC.longActive and (self.braked or CS.out.brakePressed)
+    if CS.out.brakePressed:
+      self.last_brake_frame = self.frame
+    self.braked = CC.enabled and not CC.longActive and (self.braked or self.frame - self.last_brake_frame < BRAKE_TAP_FRAMES)
 
     # *** common hyundai stuff ***
 
