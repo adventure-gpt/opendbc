@@ -172,7 +172,8 @@ static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
     const bool fresh = !safety.safety_rx_checks_invalid && (safety_get_ts_elapsed(safety_ts, safety.hyundai_park_ts) < MAX_AGE) &&
                        (safety_get_ts_elapsed(safety_ts, safety.hyundai_angle_ts) < MAX_AGE);
     const bool hand = (safety.torque_driver.min > DRIVER_TORQUE) || (safety.torque_driver.max < -DRIVER_TORQUE);
-    const bool ready = (safety.hyundai_mdps_state >= 2U) && (safety.hyundai_mdps_state <= 5U);
+    // after a cancel (7) it only gets ready again when it is told 3
+    const bool ready = ((safety.hyundai_mdps_state >= 2U) && (safety.hyundai_mdps_state <= 5U)) || ((state == 3U) && (safety.hyundai_mdps_state == 7U));
     const bool parked = safety.hyundai_in_park && !safety.vehicle_moving && safety.brake_pressed && !safety.controls_allowed && !safety.lateral_only;
     const bool slow_enough = (safety_setup.hyundai_spas_speed_cap <= 0.f) || (vehicle_speed_ms(safety.vehicle_speed.max) < safety_setup.hyundai_spas_speed_cap);
     const bool goes_on = safety_get_ts_elapsed(safety_ts, safety.hyundai_spas_ts) < MAX_AGE;

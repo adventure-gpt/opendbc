@@ -677,6 +677,13 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
         self._drive(speed)
         self.assertFalse(self._tx(self._spas(state, 0.0)))
 
+  def test_spas_ready_again_after_a_cancel(self):
+    self._caps(90)
+    for state in range(16):
+      self._later()
+      self._drive(10.0, 7)
+      self.assertEqual(state in (0, 1, 2, 3, 7), self._tx(self._spas(state, 0.0)), state)
+
   def test_spas_only_in_drive(self):
     self._caps(90)
     for gear in range(16):
@@ -788,7 +795,7 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
     for eps in range(16):
       self._park(eps)
       for state in range(16):
-        allowed = state in (0, 1, 2, 7) or (state in (3, 4, 5) and eps in (2, 3, 4, 5))
+        allowed = state in (0, 1, 2, 7) or (state in (3, 4, 5) and eps in (2, 3, 4, 5)) or (state == 3 and eps == 7)
         self.assertEqual(allowed, self._tx(self._spas(state)), (eps, state))
 
   def test_spas_only_with_the_option(self):
