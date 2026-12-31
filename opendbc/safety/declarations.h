@@ -347,7 +347,7 @@ typedef struct {
   uint32_t hyundai_ems366_ts;
   uint32_t hyundai_wheels_ts;
   uint8_t hyundai_ems366_count;
-  uint8_t hyundai_fakes[2];       // false speeds that were let through since the start: engine computer, wheels
+  uint8_t hyundai_fakes[3];       // false speeds that were let through since the start: engine computer, wheels, engine computer while rolling
 
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:

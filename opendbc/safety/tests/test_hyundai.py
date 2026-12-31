@@ -753,6 +753,48 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
         n += self._false(wheels)
       self.assertEqual(n, most)
 
+  LOW = bytes.fromhex("11a60c110e0201")
+
+  def _rolls(self, speed=4.5):
+    self._drive(speed)
+    self._raw(0x366, bytes.fromhex("11a60c110e1001"))
+
+  def test_low_speed_while_rolling(self):
+    changes = [lambda g=g: self._gear(g) for g in range(16) if g != 5]
+    changes += [lambda: self._rx(self._user_brake_msg(True)), lambda: self.safety.set_controls_allowed(False), lambda: self._later(8000)]
+    for change in changes:
+      self.safety.init_tests()
+      self._later()
+      self._rolls()
+      self.assertTrue(self._false(dat=self.LOW))
+      change()
+      self.assertFalse(self._false(dat=self.LOW))
+    for speed, allowed in ((0.0, False), (1.9, False), (2.1, True), (4.5, True), (6.2, True), (6.4, False), (15.0, False), (30.0, False)):
+      self._later()
+      self._rolls(speed)
+      self.assertEqual(allowed, self._false(dat=self.LOW), speed)
+
+  def test_low_speed_only_that_and_only_there(self):
+    self._later()
+    self._rolls()
+    for kph in range(256):
+      self.assertEqual(kph == 2, self._false(dat=bytes([*self.LOW[:5], kph, 1])), kph)
+    for kph in (0, 2, 32):
+      self.assertFalse(self._false(True, bytes([0, 0]) * 4 if kph == 0 else bytes([kph * 32 & 0xFF, kph * 32 >> 8]) * 4))  # never the wheels
+    self._later()
+    self._stands()
+    self.assertFalse(self._false(dat=self.LOW))
+    self.assertTrue(self._false())
+
+  def test_low_speed_two_seconds_per_start(self):
+    self._later()
+    n = 0
+    for _ in range(400):
+      self._later(20000)
+      self._rolls()
+      n += self._false(dat=self.LOW)
+    self.assertEqual(n, 200)
+
   def test_false_speed_without_the_test(self):
     self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, HyundaiSafetyFlags.LONG)
     self.safety.init_tests()
