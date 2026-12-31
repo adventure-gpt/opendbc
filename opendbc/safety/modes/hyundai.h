@@ -211,6 +211,48 @@ static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
   return allowed;
 }
 
+// WhiskersPilot, TEST VERSION ONLY: a false speed for the power steering, to find out which message it takes its speed from. Only in a car that is parked: the
+// lever in Park, no wheel turning, a foot on the brake, controls off. 20 mph, and at most 2 s of each message before the car is switched off.
+// The real sender uses the same address, so both at once would be an error on the bus. A false one has to come right after a real one, long before the next
+//
+// Rolling: 0 km/h in the engine computer's message only, on a lot: in Drive, 4.5 to 14 mph by the wheels, controls allowed, no foot on the brake. Any press of
+// the brake ends it. 2 s per start. With the 45 mph cap 27 to 33.5 mph instead. The limits for the angle go by the wheels' speed, which is never faked while rolling
+// Without the test's bit neither message is in panda's list, so this isn't even asked
+static bool hyundai_false_speed_allowed(const CANPacket_t *msg) {
+  const uint32_t MAX_AGE = 200000U;  // us
+  const bool fresh = !safety.safety_rx_checks_invalid && (safety_get_ts_elapsed(safety_ts, safety.hyundai_park_ts) < MAX_AGE);
+  const bool parked = safety.hyundai_in_park && !safety.vehicle_moving && safety.brake_pressed && !safety.controls_allowed && !safety.lateral_only;
+  bool allowed = false;
+
+  const float speed_min = vehicle_speed_ms(safety.vehicle_speed.min);
+  const float speed_max = vehicle_speed_ms(safety.vehicle_speed.max);
+  const bool at_30 = safety_setup.hyundai_spas_speed_cap > 20.f;
+  const bool rolling = safety.hyundai_in_drive && safety.controls_allowed && !safety.brake_pressed && !safety.lateral_only &&
+                       (speed_min > (at_30 ? 12.0f : 2.0f)) && (speed_max < (at_30 ? 15.0f : 6.3f));
+
+  if (fresh && (parked || (rolling && (msg->addr == 0x366U)))) {
+    if (msg->addr == 0x366U) {  // 100 Hz. All but the speed is as in one of the last four real ones, which never start with four zeros
+      const uint32_t start = GET_BYTES_LE(msg, 0, 4);
+      const uint32_t rest = msg->data[4] | ((uint32_t)msg->data[6] << 8);
+      bool copied = false;
+      for (int i = 0; i < 4; i++) {
+        copied |= (start != 0U) && (safety.hyundai_ems366[i] == start) && (safety.hyundai_ems366_rest[i] == rest);
+      }
+      const int which = parked ? 0 : 2;
+      allowed = copied && (msg->data[5] == (parked ? 32U : 0U)) && (safety_get_ts_elapsed(safety_ts, safety.hyundai_ems366_ts) < 8000U) &&
+                (safety.hyundai_fakes[which] < 200U);
+      safety.hyundai_fakes[which] += allowed ? 1U : 0U;
+    } else {                    // wheel speeds, 50 Hz, 1/32 km/h
+      allowed = (safety.hyundai_wheels_ts != 0U) && (safety_get_ts_elapsed(safety_ts, safety.hyundai_wheels_ts) < 17000U) && (safety.hyundai_fakes[1] < 100U);
+      for (int i = 0; i < 8; i += 2) {
+        allowed = allowed && (msg->data[i] == 0U) && ((msg->data[i + 1] & 0x3FU) == 4U);
+      }
+      safety.hyundai_fakes[1] += allowed ? 1U : 0U;
+    }
+  }
+  return allowed;
+}
+
 static void hyundai_rx_hook(const CANPacket_t *msg) {
   // WhiskersPilot: only the parking steering test reads these
   if (safety_setup.hyundai_spas_test) {
@@ -222,6 +264,18 @@ static void hyundai_rx_hook(const CANPacket_t *msg) {
       safety.hyundai_in_park = (msg->data[4] & 0xFU) == 0U;
       safety.hyundai_in_drive = (msg->data[4] & 0xFU) == 5U;
       safety.hyundai_park_ts = safety_ts;
+    }
+    if (msg_matches(msg, 0x366U, 0U)) {
+      for (int i = 3; i > 0; i--) {
+        safety.hyundai_ems366[i] = safety.hyundai_ems366[i - 1];
+        safety.hyundai_ems366_rest[i] = safety.hyundai_ems366_rest[i - 1];
+      }
+      safety.hyundai_ems366[0] = GET_BYTES_LE(msg, 0, 4);
+      safety.hyundai_ems366_rest[0] = msg->data[4] | ((uint32_t)msg->data[6] << 8);
+      safety.hyundai_ems366_ts = safety_ts;
+    }
+    if (msg_matches(msg, 0x386U, 0U)) {
+      safety.hyundai_wheels_ts = safety_ts;
     }
     if (msg_matches(msg, 0x381U, 0U)) {
       safety.hyundai_mdps_state = (uint8_t)((GET_BYTES_LE(msg, 0, 2) >> 7) & 0xFU);
@@ -386,6 +440,10 @@ static bool hyundai_tx_hook(const CANPacket_t *msg) {
     tx = false;
   }
 
+  if (((msg->addr == 0x366U) || (msg->addr == 0x386U)) && !hyundai_false_speed_allowed(msg)) {
+    tx = false;
+  }
+
   // UDS: Only tester present ("\x02\x3E\x80\x00\x00\x00\x00\x00") allowed on diagnostics address
   if (msg->addr == 0x7D0U) {
     if (GET_BYTES_64_LE(msg, 0, 8) != 0x0000000000803E02ULL) {
@@ -432,6 +490,8 @@ static safety_config hyundai_init(uint16_t param) {
     {0x483, 0, 8, .check_relay = false},  // FCA12 Bus 0
     {0x7D0, 0, 8, .check_relay = false},  // radar UDS TX addr Bus 0 (for radar disable)
     {0x390, 0, 7, .check_relay = false},  // SPAS11 Bus 0
+    {0x366, 0, 7, .check_relay = false},  // EMS_366 Bus 0, see hyundai_false_speed_allowed
+    {0x386, 0, 8, .check_relay = false},  // WHL_SPD11 Bus 0, the same
   };
 
   static const CanMsg HYUNDAI_CAMERA_SCC_TX_MSGS[] = {
@@ -479,6 +539,7 @@ static safety_config hyundai_init(uint16_t param) {
       HYUNDAI_WHL_SPD_TCS_RX_CHECKS
       {.msg = {{0x2B0, 0, 6, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
       {.msg = {{0x367, 0, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{0x366, 0, 7, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
       {.msg = {{0x381, 0, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
     };
 
