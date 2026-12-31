@@ -135,24 +135,79 @@ static uint32_t hyundai_compute_checksum(const CANPacket_t *msg) {
   return chksum;
 }
 
-// WhiskersPilot, TEST VERSION ONLY: parking steering messages (SPAS11) for one test of a parked car. Never merge it into a version for driving.
-// Only with controls off, no wheel turning, the lever in Park and a foot on the brake, so somebody sits in the car. The angle may only be the one the
-// wheel already has, within 2 degrees. The states that ask for steering (3 to 5) only once the power steering itself has said it is ready (2 to 5)
+// WhiskersPilot, TEST VERSION ONLY: parking steering messages (SPAS11) that steer the 2020 Sonata to an angle. Never merge it into a version for driving.
+// State 7 (cancel) may always be sent, so the power steering can let go at any time. The states that ask for steering (3 to 5) need a power steering that
+// said it is ready (2 to 5) and a driver who doesn't turn the wheel, and then either
+// - driving: in Drive, controls allowed, below the speed cap, and the angle within the limits for sideways acceleration and jerk that angle cars have, or
+// - parked: the lever in Park, no wheel turning, a foot on the brake and controls off. The angle starts at the wheel's and moves in small steps
 static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
   const uint32_t MAX_AGE = 200000U;  // us
-  const int MAX_ANGLE_ERROR = 20;    // 0.1 deg
+  const int MAX_ANGLE_STEP = 25;     // 0.1 deg per message, 125 deg/s
+  const int MAX_IDLE_ERROR = 100;    // 0.1 deg
+  const int MAX_AHEAD = 300;         // 0.1 deg from the wheel: a wheel that was held must not jump. Parked it was never more than 4.3 deg behind
+  // All 6 samples, about 0.06 s. Without a hand the turning wheel itself read 134 for that long, a hand 282 (recordings). openpilot lets go at 150
+  const int DRIVER_TORQUE = 200;
+
+  // calc_slip_factor(VM), steer ratio and wheelbase of HYUNDAI_SONATA
+  const AngleSteeringLimits SPAS_LIMITS = {
+    .max_angle = 4500,  // short of the lock, about 474 deg
+    .angle_deg_to_can = 10.f,
+    .frequency = 50U,
+  };
+  const AngleSteeringParams SPAS_PARAMS = {
+    .slip_factor = -0.0009086035572501771f,
+    .steer_ratio = 15.2605f,
+    .wheelbase = 2.84f,
+  };
 
   const uint8_t state = msg->data[0] & 0xFU;
   const int angle = to_signed(GET_BYTES_LE(msg, 1, 2), 16);
+  bool allowed = false;
 
-  const bool parked = safety.hyundai_in_park && !safety.vehicle_moving && safety.brake_pressed && !safety.controls_allowed && !safety.lateral_only;
-  const bool fresh = !safety.safety_rx_checks_invalid && (safety_get_ts_elapsed(safety_ts, safety.hyundai_park_ts) < MAX_AGE) &&
-                     (safety_get_ts_elapsed(safety_ts, safety.hyundai_angle_ts) < MAX_AGE);
-  const bool idle_state = (state <= 2U) || (state == 7U);
-  const bool steps_state = (state <= 5U) && (safety.hyundai_mdps_state >= 2U) && (safety.hyundai_mdps_state <= 5U);
-  const bool angle_ok = !safety_max_limit_check(angle, safety.angle_meas.max + MAX_ANGLE_ERROR, safety.angle_meas.min - MAX_ANGLE_ERROR);
+  if (state == 7U) {
+    allowed = true;
+    safety.hyundai_spas_steers = false;
+    safety.desired_angle_last = safety_clamp_int(safety.angle_meas.values[0], -SPAS_LIMITS.max_angle, SPAS_LIMITS.max_angle);
+  } else if (state <= 5U) {
+    const bool fresh = !safety.safety_rx_checks_invalid && (safety_get_ts_elapsed(safety_ts, safety.hyundai_park_ts) < MAX_AGE) &&
+                       (safety_get_ts_elapsed(safety_ts, safety.hyundai_angle_ts) < MAX_AGE);
+    const bool hand = (safety.torque_driver.min > DRIVER_TORQUE) || (safety.torque_driver.max < -DRIVER_TORQUE);
+    const bool ready = (safety.hyundai_mdps_state >= 2U) && (safety.hyundai_mdps_state <= 5U);
+    const bool parked = safety.hyundai_in_park && !safety.vehicle_moving && safety.brake_pressed && !safety.controls_allowed && !safety.lateral_only;
+    const bool slow_enough = (safety_setup.hyundai_spas_speed_cap <= 0.f) || (vehicle_speed_ms(safety.vehicle_speed.max) < safety_setup.hyundai_spas_speed_cap);
+    const bool goes_on = safety_get_ts_elapsed(safety_ts, safety.hyundai_spas_ts) < MAX_AGE;
+    const int last = safety.hyundai_spas_angle;
+    const bool near_wheel = !safety_max_limit_check(angle, safety.angle_meas.max + MAX_IDLE_ERROR, safety.angle_meas.min - MAX_IDLE_ERROR);
+    const bool at_wheel = !safety_max_limit_check(angle, safety.angle_meas.max + MAX_ANGLE_STEP, safety.angle_meas.min - MAX_ANGLE_STEP);
+    const bool small_step = at_wheel || (goes_on && !safety_max_limit_check(angle, last + MAX_ANGLE_STEP, last - MAX_ANGLE_STEP));
+    const bool in_range = !safety_max_limit_check(angle, SPAS_LIMITS.max_angle, -SPAS_LIMITS.max_angle) &&
+                          !safety_max_limit_check(angle, safety.angle_meas.max + MAX_AHEAD, safety.angle_meas.min - MAX_AHEAD);
 
-  return parked && fresh && (idle_state || steps_state) && angle_ok;
+    if (state <= 2U) {
+      allowed = fresh && near_wheel;
+      safety.desired_angle_last = safety_clamp_int(safety.angle_meas.values[0], -SPAS_LIMITS.max_angle, SPAS_LIMITS.max_angle);
+    } else if (fresh && ready && !hand && small_step && in_range) {
+      if (parked) {
+        allowed = true;
+      } else {
+        if (!goes_on) {
+          safety.desired_angle_last = safety_clamp_int(safety.angle_meas.values[0], -SPAS_LIMITS.max_angle, SPAS_LIMITS.max_angle);
+        }
+        allowed = safety.hyundai_in_drive && slow_enough && !steer_angle_cmd_checks_vm(angle, true, SPAS_LIMITS, SPAS_PARAMS);
+      }
+    } else {
+      // not now
+    }
+
+    if (allowed) {
+      safety.hyundai_spas_angle = angle;
+      safety.hyundai_spas_ts = safety_ts;
+      safety.hyundai_spas_steers = state >= 3U;
+    }
+  } else {
+    // no such state in use
+  }
+  return allowed;
 }
 
 static void hyundai_rx_hook(const CANPacket_t *msg) {
@@ -164,6 +219,7 @@ static void hyundai_rx_hook(const CANPacket_t *msg) {
     }
     if (msg_matches(msg, 0x367U, 0U)) {
       safety.hyundai_in_park = (msg->data[4] & 0xFU) == 0U;
+      safety.hyundai_in_drive = (msg->data[4] & 0xFU) == 5U;
       safety.hyundai_park_ts = safety_ts;
     }
     if (msg_matches(msg, 0x381U, 0U)) {
@@ -290,6 +346,12 @@ static bool hyundai_tx_hook(const CANPacket_t *msg) {
     int desired_torque = from_offset((GET_BYTES_LE(msg, 0, 4) >> 16) & 0x7ffU, 1024);
     bool steer_req = GET_BIT(msg, 27U);
 
+    // WhiskersPilot, TEST VERSION ONLY: never torque and parking steering together
+    if (safety_setup.hyundai_spas_test && safety.hyundai_spas_steers && (safety_get_ts_elapsed(safety_ts, safety.hyundai_spas_ts) < 200000U) &&
+        (steer_req || (desired_torque != 0))) {
+      tx = false;
+    }
+
     const TorqueSteeringLimits usual = safety_setup.hyundai_alt_limits_2 ? HYUNDAI_STEERING_LIMITS_ALT_2 :
                                        safety_setup.hyundai_alt_limits ? HYUNDAI_STEERING_LIMITS_ALT :
                                        safety_setup.hyundai_low_speed_torque ? HYUNDAI_STEERING_LIMITS_LOW_SPEED : HYUNDAI_STEERING_LIMITS;
@@ -386,6 +448,10 @@ static safety_config hyundai_init(uint16_t param) {
   const uint16_t HYUNDAI_PARAM_SPAS_TEST = 32;
   safety_setup.hyundai_spas_test = safety_setup.hyundai_longitudinal && !safety_setup.hyundai_camera_scc && !safety_setup.hyundai_radar_interceptor &&
                                    GET_FLAG(param, HYUNDAI_PARAM_SPAS_TEST);
+  // the two bits only mean something else on CAN FD. 13, 27 and 47 mph, or no cap of its own
+  const bool spas_cap_low = GET_FLAG(param, 16U);
+  const bool spas_cap_high = GET_FLAG(param, 128U);
+  safety_setup.hyundai_spas_speed_cap = (spas_cap_low && spas_cap_high) ? 0.f : (spas_cap_high ? 21.0f : (spas_cap_low ? 12.1f : 5.8f));
 
   // WhiskersPilot: opt-in "steer after braking", only where openpilot controls the speed: the car's own cruise ends on the brake by itself
   const uint16_t HYUNDAI_PARAM_STEER_AFTER_BRAKING = 32768;

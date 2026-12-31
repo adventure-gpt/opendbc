@@ -103,11 +103,15 @@ def steers_after_braking(CP) -> bool:
          bool(CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.STEER_AFTER_BRAKING)
 
 
-def allow_spas_test(CP) -> bool:
-  """TEST VERSION ONLY: let panda pass SPAS11 on a parked 2020 Sonata, and return whether that applies."""
+# mph up to which SPAS11 may steer, and the two bits that tell panda. On CAN FD they mean something else
+SPAS_CAPS = {12: 0, 25: 16, 45: 128, 90: 16 | 128}
+
+
+def allow_spas_test(CP, cap: int = 12) -> bool:
+  """TEST VERSION ONLY: let panda pass SPAS11 on a 2020 Sonata up to a speed of SPAS_CAPS, and return whether that applies."""
   applies = CP.carFingerprint == CAR.HYUNDAI_SONATA and CP.openpilotLongitudinalControl and len(CP.safetyConfigs) > 0
   if applies:
-    CP.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.SPAS_TEST.value
+    CP.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.SPAS_TEST.value | SPAS_CAPS[cap]
   return bool(applies)
 
 

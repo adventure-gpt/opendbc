@@ -335,9 +335,13 @@ typedef struct {
 
   // WhiskersPilot, parking steering test only
   bool hyundai_in_park;
+  bool hyundai_in_drive;
   uint8_t hyundai_mdps_state;     // CF_Mdps_Stat, what the power steering says about its parking function
   uint32_t hyundai_park_ts;
   uint32_t hyundai_angle_ts;
+  int hyundai_spas_angle;         // the last parking steering angle that was let through, 0.1 deg
+  uint32_t hyundai_spas_ts;
+  bool hyundai_spas_steers;       // the last one asked for steering
 
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
@@ -390,6 +394,7 @@ typedef struct {
   bool hyundai_low_speed_torque;
   bool hyundai_low_speed_torque_rate;
   bool hyundai_spas_test;
+  float hyundai_spas_speed_cap;   // m/s, 0 for none
 
   bool nissan_alt_eps;
 

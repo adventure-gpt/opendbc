@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 import itertools
+import math
 import random
 import unittest
 
-from opendbc.car.hyundai.values import CarControllerParams, HyundaiSafetyFlags
+from opendbc.car.hyundai.values import SPAS_CAPS, CarControllerParams, HyundaiSafetyFlags
 from opendbc.car.structs import CarParams
 import opendbc.safety.tests.common as common
 import opendbc.safety.tests.hyundai_common as hyundai_common
@@ -542,38 +543,39 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
     self.safety.set_controls_allowed(False)
 
   def test_spas_parked(self):
-    self.assertFalse(self._tx(self._spas()))  # nothing received yet
-    self._park()
-    self.assertTrue(self._tx(self._spas()))
+    self.assertFalse(self._tx(self._spas(5)))  # nothing received yet
+    self._park(5)
+    self.assertTrue(self._tx(self._spas(5)))
     for bus in (1, 2):
-      self.assertFalse(self._tx(self._spas(bus=bus)))
+      self.assertFalse(self._tx(self._spas(5, bus=bus)))
 
   def test_spas_with_recorded_messages(self):
     self._rx(self._speed_msg(0))
     self._rx(self._user_brake_msg(True))
     self._raw(0x367, bytes.fromhex("0000000080000000"))  # Sonata, 2026-12-30, in Park, the wheel at -6.0
-    self._raw(0x381, bytes.fromhex("8030400000ddcd05"))
-    self.assertFalse(self._tx(self._spas()))
+    self._raw(0x381, bytes([0x80, 0x32, 0x40, 0, 0, 0, 0, 5]))
+    self.assertFalse(self._tx(self._spas(5)))
     for dat in ("c4ff00072d40", "c4ff00071e2d", "c4ff00070ffd") * 2:
       self._raw(0x2B0, bytes.fromhex(dat))
-    self.assertTrue(self._tx(self._spas()))
-    self.assertFalse(self._tx(self._spas(angle=0.0)))
+    self.assertTrue(self._tx(self._spas(5)))
+    self.assertFalse(self._tx(self._spas(5, angle=0.0)))
 
   def test_spas_needs_all_of_it(self):
     def moving():
       for _ in range(6):
         self._rx(self._speed_msg(self.STANDSTILL_THRESHOLD + 1))
     for breaks in (lambda: self._gear(5), lambda: self._gear(7), moving, lambda: self._rx(self._user_brake_msg(False)),
-                   lambda: self.safety.set_controls_allowed(True)):
-      self._park()
-      self.assertTrue(self._tx(self._spas()))
+                   lambda: self._hand(201), lambda: self._hand(-201)):
+      self._hand(0)
+      self._park(5)
+      self.assertTrue(self._tx(self._spas(5)))
       breaks()
-      self.assertFalse(self._tx(self._spas()))
+      self.assertFalse(self._tx(self._spas(5)))
 
   def test_spas_lateral_only(self):
     self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, self.SAFETY_PARAM | HyundaiSafetyFlags.STEER_AFTER_BRAKING)
     self.safety.init_tests()
-    self._park()
+    self._park(5)
     self._rx(self._user_brake_msg(False))
     self._rx(self._button_msg(Buttons.SET))
     self._rx(self._button_msg(Buttons.NONE))
@@ -581,35 +583,206 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
     self._rx(self._user_brake_msg(True))
     self.assertFalse(self.safety.get_controls_allowed())
     self.assertTrue(self.safety.safety_a.state.lateral_only)
-    self.assertFalse(self._tx(self._spas()))
+    self.assertFalse(self._tx(self._spas(5)))
 
   def test_spas_stale_messages(self):
     for refresh in (lambda: self._gear(0), lambda: self._wheel(-6.0)):  # only one of the two goes on
-      self._park()
+      self._park(5)
       self.safety.set_timer(0)
-      self._park()
+      self._park(5)
       self.safety.set_timer(150000)
-      self.assertTrue(self._tx(self._spas()))
+      self.assertTrue(self._tx(self._spas(5)))
       self.safety.set_timer(250000)
       refresh()
-      self.assertFalse(self._tx(self._spas()))
+      self.assertFalse(self._tx(self._spas(5)))
       self.safety.set_timer(0)
 
   def test_spas_car_messages_missing(self):
-    self._park()
+    self._park(5)
     self.safety.set_timer(3000000)
     self.safety.safety_tick()
     self._gear(0)
     self._wheel(-6.0)
-    self.assertFalse(self._tx(self._spas()))
+    self.assertFalse(self._tx(self._spas(5)))
     self.safety.set_timer(0)
 
-  def test_spas_angle(self):
+  def _drive(self, speed, eps=5, angle=0.0):
+    """speed: m/s, controls allowed"""
+    self._gear(5)
+    self._wheel(angle)
+    self._eps(eps)
+    for _ in range(6):
+      self._mps(speed)
+      self._rx(self._torque_driver_msg(0))
+    self._rx(self._user_brake_msg(False))
+    self.safety.set_controls_allowed(True)
+
+  def _mps(self, speed):
+    self._rx(self.packer.make_can_msg_safety("WHL_SPD11", 0, {f"WHL_SPD_{s}": speed * 3.6 for s in ("FL", "RR")}))
+
+  def _later(self, us=1000000):
+    self.now = getattr(self, "now", 0) + us
+    self.safety.set_timer(self.now)
+
+  def _caps(self, cap):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, self.SAFETY_PARAM | SPAS_CAPS[cap])
+    self.safety.init_tests()
+
+  def test_spas_parked_angle(self):
     for wheel in (-400.0, -6.0, 0.0, 90.0):
-      self._park()
-      self._wheel(wheel)
-      for error in (-300.0, -10.0, -2.1, -2.0, 0.0, 2.0, 2.1, 10.0, 300.0):
-        self.assertEqual(abs(error) <= 2.0, self._tx(self._spas(angle=wheel + error)), (wheel, error))
+      for error in (-300.0, -10.0, -2.6, -2.5, 0.0, 2.5, 2.6, 10.0, 300.0):
+        self.safety.init_tests()
+        self._later()
+        self._park(5)
+        self._wheel(wheel)
+        self.assertEqual(abs(error) <= 2.5, self._tx(self._spas(5, wheel + error)), (wheel, error))
+    self.safety.init_tests()
+    self._later()
+    self._park(5)
+    self._wheel(0.0)
+    for i in range(181):
+      self._wheel(max(0.0, 2.5 * i - 5))
+      self.assertTrue(self._tx(self._spas(5, 2.5 * i)), i)
+    self.assertFalse(self._tx(self._spas(5, 450.1)))
+
+  def test_spas_cancel_always(self):
+    for change in (lambda: None, lambda: self.safety.set_controls_allowed(False), lambda: self._rx(self._user_brake_msg(True)), lambda: self._later(5000000),
+                   lambda: self._hand(1000), lambda: self._eps(8)):
+      for speed in (0, 5, 40):
+        self._later()
+        self._drive(speed)
+        change()
+        for angle in (-500.0, 0.0, 300.0):
+          self.assertTrue(self._tx(self._spas(7, angle)))
+
+  def _hand(self, torque, times=6):
+    for _ in range(times):
+      self._rx(self._torque_driver_msg(torque))
+
+  def test_spas_driving(self):
+    self._caps(90)
+    for speed in (1.0, 5.0, 12.0, 20.0, 30.0):
+      for state in (3, 4, 5):
+        self._later()
+        self._drive(speed)
+        self.assertTrue(self._tx(self._spas(state, 0.0)), (speed, state))
+        self.safety.set_controls_allowed(False)
+        self.assertFalse(self._tx(self._spas(state, 0.0)), (speed, state))
+      for eps in range(16):
+        self._later()
+        self._drive(speed, eps)
+        self.assertEqual(eps in (2, 3, 4, 5), self._tx(self._spas(5, 0.0)), eps)
+      for state in (6, *range(8, 16)):
+        self._later()
+        self._drive(speed)
+        self.assertFalse(self._tx(self._spas(state, 0.0)))
+
+  def test_spas_only_in_drive(self):
+    self._caps(90)
+    for gear in range(16):
+      self._later()
+      self._drive(3.0)
+      self._gear(gear)
+      self.assertEqual(gear == 5, self._tx(self._spas(5, 0.0)), gear)
+
+  def test_spas_never_far_from_the_wheel(self):
+    for sign in (-1, 1):
+      self.safety.init_tests()
+      self._later()
+      self._park(5)
+      self._wheel(0.0)
+      reached = 0.0
+      while self._tx(self._spas(5, sign * (reached + 1.0))):
+        reached += 1.0
+      self.assertEqual(reached, 30.0)
+
+  def test_spas_starts_from_the_wheel_after_idle_messages(self):
+    self._caps(90)
+    self._later()
+    self._drive(25.0, angle=8.0)
+    self.assertTrue(self._tx(self._spas(5, 8.0)))
+    self._later()
+    for _ in range(3):
+      self._later(20000)
+      self._drive(25.0, 2, angle=-8.0)
+      self.assertTrue(self._tx(self._spas(0, -8.0)))
+    self.assertTrue(self._tx(self._spas(3, -8.0)))
+
+  def test_spas_not_together_with_torque(self):
+    for state in (0, 3, 4, 5, 7):
+      self._caps(90)
+      self._later()
+      self._drive(5.0)
+      self.assertTrue(self._tx(self._spas(5, 0.0)))
+      self.assertTrue(self._tx(self._spas(state, 0.0)))
+      self.assertTrue(self._tx(self._torque_cmd_msg(0, 0)))
+      self.assertEqual(state in (0, 7), self._tx(self._torque_cmd_msg(1, 1)), state)
+      self._later(250000)
+      self._drive(5.0)
+      self.assertTrue(self._tx(self._torque_cmd_msg(1, 1)))
+
+  def test_spas_hand(self):
+    self._caps(90)
+    for speed in (0.0, 1.0, 20.0):
+      for torque, times, allowed in ((200, 6, True), (201, 6, False), (-201, 6, False), (400, 5, True), (400, 6, False), (-400, 6, False)):
+        self._later()
+        self._drive(speed)
+        self._hand(torque, times)
+        self.assertEqual(allowed, self._tx(self._spas(5, 0.0)), (speed, torque, times))
+
+  def test_spas_speed_cap(self):
+    for cap, limit in ((12, 5.8), (25, 12.1), (45, 21.0), (90, None)):
+      self._caps(cap)
+      for speed in (0.0, 5.0, 5.7, 5.9, 12.0, 12.2, 20.9, 21.1, 35.0):
+        self._later()
+        self._drive(speed)
+        self.assertEqual(limit is None or speed < limit, self._tx(self._spas(5, 0.0)), (cap, speed))
+
+  def test_spas_angle_limits_by_speed(self):
+    # sideways acceleration: the angle that 3.6 m/s^2 takes, at 1 m/s less than the car has, and no more
+    self._caps(90)
+    for speed in (5.0, 10.0, 15.0, 20.0, 30.0):
+      v = max(speed - 1, 1)
+      most = min(450.0, math.degrees(3.5886 / v ** 2 * 15.2605 * 2.84 * (1 + 0.0009086 * v ** 2)))
+      for sign in (-1, 1):
+        self._later()
+        self._drive(speed)
+        reached = angle = 0.0
+        for _ in range(5000):
+          self._later(20000)
+          self._drive(speed, angle=sign * reached)
+          if self._tx(self._spas(5, sign * (reached + 0.1))):
+            reached = round(reached + 0.1, 1)
+          else:
+            break
+        angle = reached
+        self.assertLess(abs(angle - most), 0.5, (speed, sign, angle, most))
+
+  def test_spas_steps_by_speed(self):
+    # sideways jerk: no jump of the angle, less the faster the car is
+    self._caps(90)
+    for speed, most in ((1.0, 2.5), (5.0, 2.5), (12.0, 1.6), (20.0, 0.8), (30.0, 0.5)):
+      for sign in (-1, 1):
+        self._later()
+        self._drive(speed)
+        self.assertTrue(self._tx(self._spas(5, 0.0)))
+        self._later(20000)
+        self._drive(speed)
+        self.assertFalse(self._tx(self._spas(5, sign * (most + 0.2))), speed)
+
+  def test_spas_never_moving_backwards_in_time(self):
+    # after a gap it starts at the wheel again
+    self._caps(90)
+    self._later()
+    self._drive(2.0)
+    for i in range(8):
+      self._later(20000)
+      self._drive(2.0)
+      self.assertTrue(self._tx(self._spas(5, 2.0 * i)), i)
+    self._later(300000)
+    self._drive(2.0)
+    self.assertFalse(self._tx(self._spas(5, 16.0)))
+    self.assertTrue(self._tx(self._spas(5, 0.0)))
 
   def test_spas_steering_states_only_when_the_eps_is_ready(self):
     for eps in range(16):
