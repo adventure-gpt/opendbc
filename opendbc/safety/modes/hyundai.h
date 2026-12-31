@@ -210,6 +210,27 @@ static bool hyundai_tx_hook(const CANPacket_t *msg) {
     .has_steer_req_tolerance = true,
   };
 
+  // WhiskersPilot: only for one session in a parking space (HyundaiSafetyFlags.STEERING_LOT_TEST), to find out how much the steering takes. With the
+  // usual tolerance of 1 m/s it is 512 up to 3 m/s and the usual 384 from 5 m/s (11 mph) on. Everything else, the driver's say included, is as always
+  const TorqueSteeringLimits HYUNDAI_STEERING_LIMITS_LOT_TEST = {
+    .max_torque = 512,
+    .dynamic_max_torque = true,
+    .max_torque_lookup = {
+      {2.0f, 4.0f, 4.0f},
+      {512.0f, 384.0f, 384.0f},
+    },
+    .max_rate_up = 3,
+    .max_rate_down = 7,
+    .max_rt_delta = 112,
+    .driver_torque_allowance = 50,
+    .driver_torque_multiplier = 2,
+    .type = TorqueDriverLimited,
+    .min_valid_request_frames = 89,
+    .max_invalid_request_frames = 2,
+    .min_valid_request_rt_interval = 810000,
+    .has_steer_req_tolerance = true,
+  };
+
   bool tx = true;
 
   // FCA11: Block any potential actuation
@@ -257,6 +278,7 @@ static bool hyundai_tx_hook(const CANPacket_t *msg) {
 
     const TorqueSteeringLimits usual = safety_setup.hyundai_alt_limits_2 ? HYUNDAI_STEERING_LIMITS_ALT_2 :
                                        safety_setup.hyundai_alt_limits ? HYUNDAI_STEERING_LIMITS_ALT :
+                                       safety_setup.hyundai_steering_lot_test ? HYUNDAI_STEERING_LIMITS_LOT_TEST :
                                        safety_setup.hyundai_low_speed_torque ? HYUNDAI_STEERING_LIMITS_LOW_SPEED : HYUNDAI_STEERING_LIMITS;
 
     // WhiskersPilot: opt-in, set by the driver (HyundaiSafetyFlags.LOW_SPEED_TORQUE_RATE). 4 instead of 3 per message is 2.2 m/s^3 sideways on the 2020

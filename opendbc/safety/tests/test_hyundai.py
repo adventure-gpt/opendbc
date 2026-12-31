@@ -246,6 +246,35 @@ class TestHyundaiSafetyLowSpeedTorque(TestHyundaiSafety, common.VehicleSpeedSafe
         self.assertEqual(torque == limit, self._tx(self._torque_cmd_msg(torque)), (flag, torque))
 
 
+class TestHyundaiSafetySteeringLotTest(TestHyundaiSafetyLowSpeedTorque):
+  """WhiskersPilot: up to 512 up to 3 m/s, the usual 384 from 5 m/s on, for one session in a parking space, and nothing else changes"""
+  SAFETY_PARAM = HyundaiSafetyFlags.STEERING_LOT_TEST
+
+  MAX_TORQUE_LOOKUP = CarControllerParams.STEER_MAX_LOT_TEST
+
+  def test_limits(self):
+    self.safety.set_controls_allowed(True)
+    for speed, limit in ((0, 512), (2, 512), (2.95, 512), (4, 449), (5.1, 385), (9, 385), (25, 385), (40, 385)):  # 4 m/s is halfway
+      self._reset_speed_measurement(speed)
+      for torque in (limit, -limit, limit + 1, -limit - 1):
+        self._set_prev_torque(torque)
+        self.assertEqual(abs(torque) <= limit, self._tx(self._torque_cmd_msg(torque)), (speed, torque))
+
+  def test_not_with_the_lower_limits(self):
+    flag = HyundaiSafetyFlags.STEERING_LOT_TEST
+    for param, limit in ((flag, 512), (flag | HyundaiSafetyFlags.LOW_SPEED_TORQUE, 512), (flag | HyundaiSafetyFlags.ALT_LIMITS, 270),
+                         (flag | HyundaiSafetyFlags.ALT_LIMITS_2, 170), (0, 384), (HyundaiSafetyFlags.LOW_SPEED_TORQUE, 409),
+                         (HyundaiSafetyFlags.LOW_SPEED_TORQUE_RATE, 384), (32768, 384), (0xFFFF & ~flag & ~HyundaiSafetyFlags.ALT_LIMITS &
+                          ~HyundaiSafetyFlags.ALT_LIMITS_2, 409)):  # no other bit allows it
+      self.safety.set_safety_hooks(self.SAFETY_MODEL, param)
+      self.safety.init_tests()
+      self.safety.set_controls_allowed(True)
+      self._reset_speed_measurement(1)
+      for torque in (limit, limit + 1):
+        self._set_prev_torque(torque)
+        self.assertEqual(torque == limit, self._tx(self._torque_cmd_msg(torque)), (param, torque))
+
+
 class TestHyundaiSafetyLowSpeedTorqueRate(TestHyundaiSafety):
   """WhiskersPilot: up to 4 more per message instead of 3 below 16 m/s, and nothing else changes"""
   SAFETY_PARAM = HyundaiSafetyFlags.LOW_SPEED_TORQUE_RATE
@@ -313,6 +342,49 @@ class TestHyundaiLongitudinalSafetyLowSpeedTorqueRate(TestHyundaiLongitudinalSaf
 
   MAX_RATE_UP = CarControllerParams.STEER_DELTA_UP_LOW_SPEED
   MAX_RT_DELTA = 150
+
+
+class TestHyundaiLongitudinalSafetySteeringLotTest(TestHyundaiLongitudinalSafety):
+  """WhiskersPilot: as the lot test runs, with every other setting of the 2020 Sonata but Keep Steering After Braking"""
+  SAFETY_PARAM = HyundaiSafetyFlags.LONG | HyundaiSafetyFlags.STRONG_BRAKING | HyundaiSafetyFlags.LOW_SPEED_TORQUE | \
+                 HyundaiSafetyFlags.LOW_SPEED_TORQUE_RATE | HyundaiSafetyFlags.STEERING_LOT_TEST
+
+  MIN_ACCEL = CarControllerParams.ACCEL_MIN_STRONG
+  STANDSTILL_THRESHOLD = TestHyundaiSafetyLowSpeedTorque.STANDSTILL_THRESHOLD
+  MAX_TORQUE_LOOKUP = CarControllerParams.STEER_MAX_LOT_TEST
+  DYNAMIC_MAX_TORQUE = True
+  MAX_RATE_UP = CarControllerParams.STEER_DELTA_UP_LOW_SPEED
+  MAX_RT_DELTA = 150
+  _speed_msg = TestHyundaiSafetyLowSpeedTorque._speed_msg
+
+  def _steers(self) -> bool:
+    self.safety.set_torque_driver(0, 0)
+    self._set_prev_torque(500)
+    return self._tx(self._torque_cmd_msg(503))
+
+  def test_standing_with_the_foot_on_the_brake(self):
+    # Set while standing on the brake allows the steps. Rolling with the foot on it, or pressing it afresh, ends them
+    for spoiled_by in ("rolling", "fresh press", "cancel"):
+      self.safety.init_tests()
+      self._reset_speed_measurement(0)
+      for _ in range(5):
+        self._rx(self._user_brake_msg(True))
+      self.assertFalse(self._steers())
+      self._rx(self._button_msg(Buttons.SET))
+      self._rx(self._button_msg(Buttons.NONE))
+      for _ in range(5):
+        self._rx(self._speed_msg(0))
+        self._rx(self._user_brake_msg(True))
+        self.assertTrue(self._steers())
+      if spoiled_by == "rolling":
+        self._rx(self._speed_msg(1))
+      elif spoiled_by == "fresh press":
+        self._rx(self._user_brake_msg(False))
+        self.assertTrue(self._steers())  # that pause is WhiskersPilot's own
+      else:
+        self._rx(self._button_msg(Buttons.CANCEL))
+      self._rx(self._user_brake_msg(True))
+      self.assertFalse(self._steers(), spoiled_by)
 
 
 class TestHyundaiSafetySetSpeedButtons(TestHyundaiSafety):

@@ -1136,7 +1136,8 @@ class SafetyTest(SafetyTestBase):
                                               'TestHyundaiLongitudinalSafetyStrongBraking', 'TestHyundaiLongitudinalSafetyRadarInterceptor',
                                               'TestHyundaiLongitudinalSafetyLowSpeedTorque',
                                               'TestHyundaiLongitudinalSafetyLowSpeedTorqueRate',
-                                              'TestHyundaiLongitudinalSafetySteerAfterBraking'}):
+                                              'TestHyundaiLongitudinalSafetySteerAfterBraking',
+                                              'TestHyundaiLongitudinalSafetySteeringLotTest'}):
               continue
             volkswagen_shared = ('TestVolkswagenMqb', 'TestVolkswagenMlb', 'TestVolkswagenMeb')
             if attr.startswith(volkswagen_shared) and current_test.startswith(volkswagen_shared):

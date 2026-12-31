@@ -383,6 +383,7 @@ typedef struct {
   bool hyundai_set_speed_buttons;
   bool hyundai_low_speed_torque;
   bool hyundai_low_speed_torque_rate;
+  bool hyundai_steering_lot_test;
 
   bool nissan_alt_eps;
 

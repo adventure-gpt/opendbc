@@ -6,7 +6,7 @@ from opendbc.car import Bus, structs
 from opendbc.car.hyundai.carcontroller import CarController
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.values import CAR, CarControllerParams, HyundaiSafetyFlags, allow_low_speed_torque, allow_low_speed_torque_rate, \
-                                       steer_delta_up, steer_max
+                                       allow_steering_lot_test, steer_delta_up, steer_max, steering_lot_test
 from opendbc.car.interfaces import get_torque_params
 from opendbc.car.structs import CarParams
 from opendbc.safety.tests.libsafety import libsafety_py
@@ -106,6 +106,28 @@ class TestLowSpeedTorqueRate(unittest.TestCase):
     # what test_lateral_limits.py asks of the usual rates, without its tolerance
     most_accel = get_torque_params()[CAR.HYUNDAI_SONATA]["MAX_LAT_ACCEL_MEASURED"]
     self.assertLess(CarControllerParams.STEER_DELTA_UP_LOW_SPEED / 384 * 100 * most_accel, 2.5)
+
+
+class TestSteeringLotTest(unittest.TestCase):
+  drive = TestLowSpeedTorque.drive
+
+  def test_only_this_car(self):
+    for model in (CAR.HYUNDAI_SONATA_LF, CAR.HYUNDAI_SONATA_HYBRID, CAR.KIA_EV6):
+      CP = car(model, allow=False)
+      self.assertFalse(allow_steering_lot_test(CP) or steering_lot_test(CP))
+    self.assertFalse(steering_lot_test(car()))
+
+  def test_panda_agrees_with_every_step_at_every_speed(self):
+    speeds = [0.0] * 200 + [i * 0.03 for i in range(450)] + [13.5 - i * 0.05 for i in range(271)]
+    for rate in (False, True):
+      for step in (409, 432, 456, 480, 512):
+        for sign in (1, -1):
+          CP = car()
+          self.assertTrue(allow_steering_lot_test(CP) and steering_lot_test(CP))
+          if rate:
+            allow_low_speed_torque_rate(CP)
+          sent = self.drive(CP, speeds, sign * step / 384)
+          self.assertEqual((sent[199], sent[649], sent[-1]), (sign * step, sign * 384, sign * step))
 
 
 if __name__ == "__main__":
