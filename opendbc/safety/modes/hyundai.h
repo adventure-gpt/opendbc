@@ -405,11 +405,12 @@ static safety_config hyundai_init(uint16_t param) {
       HYUNDAI_FCEV_GAS_ADDR_CHECK
     };
 
-    // WhiskersPilot, TEST VERSION ONLY: also the wheel's angle, the lever and the power steering's parking state
+    // WhiskersPilot, TEST VERSION ONLY: also the wheel's angle, the lever and the power steering's parking state.
+    // The 2020 Sonata sends 0x2B0 with 6 bytes, not the 5 of the DBC
     static const RxCheck hyundai_spas_test_rx_checks[] = {
       HYUNDAI_COMMON_RX_CHECKS
       HYUNDAI_WHL_SPD_TCS_RX_CHECKS
-      {.msg = {{0x2B0, 0, 5, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{0x2B0, 0, 6, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
       {.msg = {{0x367, 0, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
       {.msg = {{0x381, 0, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
     };
