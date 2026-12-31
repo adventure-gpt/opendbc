@@ -216,7 +216,7 @@ static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
 // The real sender uses the same address, so both at once would be an error on the bus. A false one has to come right after a real one, long before the next
 //
 // Rolling: 2 km/h in the engine computer's message only, on a lot: in Drive, 4.5 to 14 mph by the wheels, controls allowed, no foot on the brake. Any press of
-// the brake ends it. 2 s per start. The limits for the angle go by the wheels' speed, which is never faked while rolling
+// the brake ends it. 2 s per start. With the 45 mph cap 27 to 33.5 mph instead. The limits for the angle go by the wheels' speed, which is never faked while rolling
 static bool hyundai_false_speed_allowed(const CANPacket_t *msg) {
   const uint32_t MAX_AGE = 200000U;  // us
   const bool fresh = !safety.safety_rx_checks_invalid && (safety_get_ts_elapsed(safety_ts, safety.hyundai_park_ts) < MAX_AGE);
@@ -225,8 +225,9 @@ static bool hyundai_false_speed_allowed(const CANPacket_t *msg) {
 
   const float speed_min = vehicle_speed_ms(safety.vehicle_speed.min);
   const float speed_max = vehicle_speed_ms(safety.vehicle_speed.max);
+  const bool at_30 = safety_setup.hyundai_spas_speed_cap > 20.f;
   const bool rolling = safety.hyundai_in_drive && safety.vehicle_moving && safety.controls_allowed && !safety.brake_pressed && !safety.lateral_only &&
-                       (speed_min > 2.0f) && (speed_max < 6.3f);
+                       (speed_min > (at_30 ? 12.0f : 2.0f)) && (speed_max < (at_30 ? 15.0f : 6.3f));
 
   if (safety_setup.hyundai_spas_test && fresh && (parked || (rolling && (msg->addr == 0x366U)))) {
     if (msg->addr == 0x366U) {  // 100 Hz. All but the speed is as in one of the last four real ones

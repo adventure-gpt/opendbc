@@ -774,6 +774,18 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
       self._rolls(speed)
       self.assertEqual(allowed, self._false(dat=self.LOW), speed)
 
+  def test_low_speed_by_cap(self):
+    param = self.safety.get_current_safety_param()
+    for cap, allowed in ((16, (4.5,)), (128, (12.2, 13.4, 14.8)), (16 | 128, (4.5,))):
+      self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, param & ~(16 | 128) | cap)
+      self.safety.init_tests()
+      for speed in (0.0, 1.9, 4.5, 6.5, 11.8, 12.2, 13.4, 14.8, 15.2, 20.0, 30.0):
+        self._later()
+        self._rolls(speed)
+        self.assertEqual(speed in allowed, self._false(dat=self.LOW), (cap, speed))
+        self.safety.set_controls_allowed(False)
+        self.assertFalse(self._false(dat=self.LOW))
+
   def test_low_speed_only_that_and_only_there(self):
     self._later()
     self._rolls()
