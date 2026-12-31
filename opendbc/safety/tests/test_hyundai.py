@@ -858,6 +858,48 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
       self._drive(5.0)
       self.assertTrue(self._tx(self._torque_cmd_msg(1, 1)))
 
+  def test_spas_no_torque_without_the_request_bit(self):
+    self._caps(90)
+    self._later()
+    self._drive(5.0)
+    self.assertTrue(self._tx(self._spas(5, 0.0)))
+    for torque in (-1, 1):
+      self.assertFalse(self._tx(self._torque_cmd_msg(torque, 0)))
+
+  def test_spas_torque_right_after_the_last_angle(self):
+    self._caps(90)
+    for wait, allowed in ((199999, False), (200000, True)):
+      self._later()
+      self._drive(5.0)
+      self.assertTrue(self._tx(self._spas(5, 0.0)))
+      self._later(wait)
+      self._drive(5.0)
+      self.assertEqual(allowed, self._tx(self._torque_cmd_msg(1, 1)), wait)
+
+  def test_spas_speed_cap_is_not_the_ev_bit(self):
+    for cap, limit in ((12, 5.8), (25, 12.1), (45, 21.0), (90, None)):
+      self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, self.SAFETY_PARAM | HyundaiSafetyFlags.EV_GAS | SPAS_CAPS[cap])
+      self.safety.init_tests()
+      for speed in (5.7, 5.9, 12.0, 12.2, 20.9, 21.1, 35.0):
+        self._later()
+        self._drive(speed)
+        self.assertEqual(limit is None or speed < limit, self._tx(self._spas(5, 0.0)), (cap, speed))
+
+  def test_spas_not_in_park_with_controls_allowed(self):
+    self._park(5)
+    self.assertTrue(self._tx(self._spas(5)))
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._tx(self._spas(5)))
+
+  def test_spas_idle_needs_the_wheels_angle(self):
+    for state in (0, 1, 2):
+      self._later()
+      self._park(5)
+      for error, allowed in ((-10.1, False), (-10.0, True), (0.0, True), (10.0, True), (10.1, False)):
+        self.assertEqual(allowed, self._tx(self._spas(state, -6.0 + error)), (state, error))
+      self._later()  # nothing heard for a second
+      self.assertFalse(self._tx(self._spas(state, -6.0)), state)
+
   def test_spas_hand(self):
     self._caps(90)
     for speed in (0.0, 1.0, 20.0):
