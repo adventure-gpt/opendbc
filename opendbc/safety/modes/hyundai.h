@@ -217,6 +217,7 @@ static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
 //
 // Rolling: 2 km/h in the engine computer's message only, on a lot: in Drive, 4.5 to 14 mph by the wheels, controls allowed, no foot on the brake. Any press of
 // the brake ends it. 2 s per start. With the 45 mph cap 27 to 33.5 mph instead. The limits for the angle go by the wheels' speed, which is never faked while rolling
+// Without the test's bit neither message is in panda's list, so this isn't even asked
 static bool hyundai_false_speed_allowed(const CANPacket_t *msg) {
   const uint32_t MAX_AGE = 200000U;  // us
   const bool fresh = !safety.safety_rx_checks_invalid && (safety_get_ts_elapsed(safety_ts, safety.hyundai_park_ts) < MAX_AGE);
@@ -226,16 +227,16 @@ static bool hyundai_false_speed_allowed(const CANPacket_t *msg) {
   const float speed_min = vehicle_speed_ms(safety.vehicle_speed.min);
   const float speed_max = vehicle_speed_ms(safety.vehicle_speed.max);
   const bool at_30 = safety_setup.hyundai_spas_speed_cap > 20.f;
-  const bool rolling = safety.hyundai_in_drive && safety.vehicle_moving && safety.controls_allowed && !safety.brake_pressed && !safety.lateral_only &&
+  const bool rolling = safety.hyundai_in_drive && safety.controls_allowed && !safety.brake_pressed && !safety.lateral_only &&
                        (speed_min > (at_30 ? 12.0f : 2.0f)) && (speed_max < (at_30 ? 15.0f : 6.3f));
 
-  if (safety_setup.hyundai_spas_test && fresh && (parked || (rolling && (msg->addr == 0x366U)))) {
-    if (msg->addr == 0x366U) {  // 100 Hz. All but the speed is as in one of the last four real ones
+  if (fresh && (parked || (rolling && (msg->addr == 0x366U)))) {
+    if (msg->addr == 0x366U) {  // 100 Hz. All but the speed is as in one of the last four real ones, which never start with four zeros
       const uint32_t start = GET_BYTES_LE(msg, 0, 4);
       const uint32_t rest = msg->data[4] | ((uint32_t)msg->data[6] << 8);
       bool copied = false;
       for (int i = 0; i < 4; i++) {
-        copied |= (i < (int)safety.hyundai_ems366_count) && (safety.hyundai_ems366[i] == start) && (safety.hyundai_ems366_rest[i] == rest);
+        copied |= (start != 0U) && (safety.hyundai_ems366[i] == start) && (safety.hyundai_ems366_rest[i] == rest);
       }
       const int which = parked ? 0 : 2;
       allowed = copied && (msg->data[5] == (parked ? 32U : 2U)) && (safety_get_ts_elapsed(safety_ts, safety.hyundai_ems366_ts) < 8000U) &&
@@ -244,7 +245,7 @@ static bool hyundai_false_speed_allowed(const CANPacket_t *msg) {
     } else {                    // wheel speeds, 50 Hz, 1/32 km/h
       allowed = (safety.hyundai_wheels_ts != 0U) && (safety_get_ts_elapsed(safety_ts, safety.hyundai_wheels_ts) < 17000U) && (safety.hyundai_fakes[1] < 100U);
       for (int i = 0; i < 8; i += 2) {
-        allowed = allowed && ((GET_BYTES_LE(msg, i, 2) & 0x3FFFU) == 1024U);
+        allowed = allowed && (msg->data[i] == 0U) && ((msg->data[i + 1] & 0x3FU) == 4U);
       }
       safety.hyundai_fakes[1] += allowed ? 1U : 0U;
     }
@@ -271,7 +272,6 @@ static void hyundai_rx_hook(const CANPacket_t *msg) {
       }
       safety.hyundai_ems366[0] = GET_BYTES_LE(msg, 0, 4);
       safety.hyundai_ems366_rest[0] = msg->data[4] | ((uint32_t)msg->data[6] << 8);
-      safety.hyundai_ems366_count = (safety.hyundai_ems366_count < 4U) ? (safety.hyundai_ems366_count + 1U) : 4U;
       safety.hyundai_ems366_ts = safety_ts;
     }
     if (msg_matches(msg, 0x386U, 0U)) {

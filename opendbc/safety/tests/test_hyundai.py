@@ -712,6 +712,55 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
       dat[i] = 1
       self.assertFalse(self._false(True, bytes(dat)))
 
+  def _state(self, name, value):
+    for side in (self.safety.safety_a.state, self.safety.safety_b.state):
+      setattr(side, name, value)
+
+  def test_false_speed_never_invented(self):
+    self._later(100)
+    self._stands()
+    for dat in (bytes([0, 0, 0, 0, 0, 32, 0]), bytes([0, 0, 0, 0, 0, 32, 1])):
+      self.assertFalse(self._false(dat=dat))
+    for n in range(4):  # as if all four had been forgotten
+      self._raw(0x366, bytes(7))
+      self.assertFalse(self._false(dat=bytes([0, 0, 0, 0, 0, 32, 0])), n)
+
+  def test_false_wheels_need_real_ones(self):
+    for us in (1, 100):
+      self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, self.SAFETY_PARAM)  # forgets the wheels, too
+      self.safety.init_tests()
+      self.safety.set_timer(us)
+      self._gear(0)
+      self._rx(self._user_brake_msg(True))
+      self.assertFalse(self._false(True), us)
+      self._rx(self._speed_msg(0))
+      self.assertTrue(self._false(True), us)
+
+  def test_false_wheels_every_bit(self):
+    self._later()
+    self._stands()
+    for i in range(8):
+      for bit in range(8):
+        dat = bytearray([0, 4] * 4)
+        dat[i] ^= 1 << bit
+        self.assertEqual(i % 2 == 1 and bit > 5, self._false(True, bytes(dat)), (i, bit))  # the counter and the checksum are free
+
+  def test_false_speed_needs_the_car(self):
+    for rolls in (False, True):
+      for name in ("lateral_only", "safety_rx_checks_invalid"):
+        self.safety.init_tests()
+        self._later()
+        (self._rolls if rolls else self._stands)()
+        dat = self.LOW if rolls else self.FALSE
+        self.assertTrue(self._false(dat=dat))
+        self._state(name, True)
+        self.assertFalse(self._false(dat=dat), (rolls, name))
+        self._state(name, False)
+        self.assertTrue(self._false(dat=dat))
+      self._later(200000)  # the lever's message is missing, the others are there
+      self._raw(0x366, self.REAL)
+      self.assertFalse(self._false(dat=dat))
+
   def test_false_speed_copies_one_of_the_last_four(self):
     self._later()
     self._stands()
@@ -774,6 +823,15 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
       self._rolls(speed)
       self.assertEqual(allowed, self._false(dat=self.LOW), speed)
 
+  def test_low_speed_brake_with_controls_allowed(self):
+    self._later()
+    self._rolls()
+    self._rx(self._user_brake_msg(True))
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._false(dat=self.LOW))
+    self._rx(self._user_brake_msg(False))
+    self.assertTrue(self._false(dat=self.LOW))
+
   def test_low_speed_by_cap(self):
     param = self.safety.get_current_safety_param()
     for cap, allowed in ((16, (4.5,)), (128, (12.2, 13.4, 14.8)), (16 | 128, (4.5,))):
@@ -813,6 +871,8 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
     self._later()
     self._stands()
     self.assertFalse(self._false() or self._false(True))
+    self._rolls()
+    self.assertFalse(self._false(dat=self.LOW))
 
   def test_spas_only_in_drive(self):
     self._caps(90)
