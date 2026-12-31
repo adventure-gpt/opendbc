@@ -690,7 +690,7 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
   def _false(self, dat=None, bus=0):
     return self._tx(libsafety_py.make_CANPacket(0x366, bus, dat or self.FALSE))
 
-  def _rolls(self, speed=20.0):
+  def _rolls(self, speed=5.0):
     self._drive(speed)
     self._raw(0x366, self.ROLLS)
 
@@ -704,16 +704,17 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
     self._rx_check_builders = lambda: [check for check in every() if check[1].addr != 0x366]
     super().test_rx_reads_only_signal_bits()
 
-  def test_false_speed_at_any_speed(self):
-    self._caps(90)  # as on every drive
-    for speed in (0.2, 1.0, 3.0, 5.0, 12.0, 20.0, 30.0, 40.0):
-      self._later()
-      self.assertFalse(self._false())
-      self._later()
-      self._rolls(speed)
-      for bus in (1, 2):
-        self.assertFalse(self._false(bus=bus))
-      self.assertTrue(self._false(), speed)
+  def test_false_speed_up_to_the_cap(self):
+    for cap, limit in ((12, 5.8), (25, 12.1), (45, 21.0), (90, None)):  # 45 on every drive
+      self._caps(cap)
+      for speed in (0.2, 1.0, 3.0, 5.7, 5.9, 12.0, 12.2, 20.9, 21.1, 30.0, 40.0):
+        self._later()
+        self.assertFalse(self._false())
+        self._later()
+        self._rolls(speed)
+        for bus in (1, 2):
+          self.assertFalse(self._false(bus=bus))
+        self.assertEqual(limit is None or speed < limit, self._false(), (cap, speed))
 
   def test_false_speed_needs_all_of_it(self):
     self._caps(90)
@@ -760,7 +761,7 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
 
   def test_false_speed_never_invented(self):
     self._later(100)
-    self._drive(20.0)
+    self._drive(5.0)
     for dat in (bytes(7), bytes([0, 0, 0, 0, 0, 0, 1])):
       self.assertFalse(self._false(dat))
     for n in range(5):

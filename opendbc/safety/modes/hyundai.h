@@ -215,10 +215,11 @@ static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
 // The DBC names only the power steering as its reader. Only for steering by angle on a drive: in Drive, rolling, controls allowed, no foot on the brake, and
 // SPAS11 that asks for steering was let through just now, or is about to be: 0.5 s for the handshake, and only after a pause in the false speeds.
 // The real sender uses the same address, so both at once would be an error on the bus: one false message right after each real one, long before the next.
-// It is a copy of a real one but for the speed. The limits for the angle go by the wheels' speed (0x386), which is never faked
+// It is a copy of a real one but for the speed, and never sent faster than SPAS11 may steer. The limits for the angle go by the wheels' speed (0x386), which is never faked
 static bool hyundai_false_speed_allowed(const CANPacket_t *msg) {
   const bool fresh = !safety.safety_rx_checks_invalid && (safety_get_ts_elapsed(safety_ts, safety.hyundai_park_ts) < 200000U);
-  const bool driving = safety.hyundai_in_drive && safety.vehicle_moving && safety.controls_allowed && !safety.brake_pressed && !safety.lateral_only;
+  const bool slow_enough = (safety_setup.hyundai_spas_speed_cap <= 0.f) || (vehicle_speed_ms(safety.vehicle_speed.max) < safety_setup.hyundai_spas_speed_cap);
+  const bool driving = slow_enough && safety.hyundai_in_drive && safety.vehicle_moving && safety.controls_allowed && !safety.brake_pressed && !safety.lateral_only;
 
   if (safety_get_ts_elapsed(safety_ts, safety.hyundai_false_speed_ts) > 50000U) {
     safety.hyundai_false_speed_begin = safety_ts;
