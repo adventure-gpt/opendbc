@@ -841,7 +841,7 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
 
   def test_low_speed_by_cap(self):
     param = self.safety.get_current_safety_param()
-    for cap, allowed in ((16, (4.5,)), (128, (12.2, 13.4, 14.8)), (16 | 128, (4.5,))):
+    for cap, allowed in ((16, (4.5,)), (128, (12.2, 13.4, 14.8)), (16 | 128, ())):
       self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, param & ~(16 | 128) | cap)
       self.safety.init_tests()
       for speed in (0.0, 1.9, 4.5, 6.5, 11.8, 12.2, 13.4, 14.8, 15.2, 20.0, 30.0):
@@ -871,6 +871,16 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
       self._rolls()
       n += self._false(dat=self.LOW)
     self.assertEqual(n, 200)
+
+  def test_no_false_speed_in_the_usual_angle_steering(self):
+    param = self.safety.get_current_safety_param()
+    for bits, allowed in ((0, True), (16, True), (128, True), (16 | 128, False)):  # both: no cap, as in every drive
+      self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, param & ~(16 | 128) | bits)
+      self.safety.init_tests()
+      self._later()
+      self._stands()
+      for wheels in (False, True):
+        self.assertEqual(allowed, self._false(wheels), (bits, wheels))
 
   def test_false_speed_without_the_test(self):
     self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, HyundaiSafetyFlags.LONG)

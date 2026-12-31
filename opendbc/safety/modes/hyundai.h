@@ -217,7 +217,7 @@ static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
 //
 // Rolling: 0 km/h in the engine computer's message only, on a lot: in Drive, 4.5 to 14 mph by the wheels, controls allowed, no foot on the brake. Any press of
 // the brake ends it. 2 s per start. With the 45 mph cap 27 to 33.5 mph instead. The limits for the angle go by the wheels' speed, which is never faked while rolling
-// Without the test's bit neither message is in panda's list, so this isn't even asked
+// Without the test's bit neither message is in panda's list, so this isn't even asked. The usual angle steering has that bit, too, but no cap (0): never there
 static bool hyundai_false_speed_allowed(const CANPacket_t *msg) {
   const uint32_t MAX_AGE = 200000U;  // us
   const bool fresh = !safety.safety_rx_checks_invalid && (safety_get_ts_elapsed(safety_ts, safety.hyundai_park_ts) < MAX_AGE);
@@ -230,7 +230,8 @@ static bool hyundai_false_speed_allowed(const CANPacket_t *msg) {
   const bool rolling = safety.hyundai_in_drive && safety.controls_allowed && !safety.brake_pressed && !safety.lateral_only &&
                        (speed_min > (at_30 ? 12.0f : 2.0f)) && (speed_max < (at_30 ? 15.0f : 6.3f));
 
-  if (fresh && (parked || (rolling && (msg->addr == 0x366U)))) {
+  const bool in_test = safety_setup.hyundai_spas_speed_cap > 0.f;
+  if (in_test && fresh && (parked || (rolling && (msg->addr == 0x366U)))) {
     if (msg->addr == 0x366U) {  // 100 Hz. All but the speed is as in one of the last four real ones, which never start with four zeros
       const uint32_t start = GET_BYTES_LE(msg, 0, 4);
       const uint32_t rest = msg->data[4] | ((uint32_t)msg->data[6] << 8);
