@@ -525,7 +525,7 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
   def _wheel(self, angle, times=6):
     raw = round(angle * 10) & 0xffff
     for _ in range(times):
-      self._raw(0x2B0, bytes([raw & 0xff, raw >> 8, 0, 7, 0]))
+      self._raw(0x2B0, bytes([raw & 0xff, raw >> 8, 0, 7, 0, 0]))
 
   def _gear(self, gear):
     self._raw(0x367, bytes([0, 0, 0, 0, 0x80 | gear, 0, 0, 0]))
@@ -547,6 +547,17 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
     self.assertTrue(self._tx(self._spas()))
     for bus in (1, 2):
       self.assertFalse(self._tx(self._spas(bus=bus)))
+
+  def test_spas_with_recorded_messages(self):
+    self._rx(self._speed_msg(0))
+    self._rx(self._user_brake_msg(True))
+    self._raw(0x367, bytes.fromhex("0000000080000000"))  # Sonata, 2026-12-30, in Park, the wheel at -6.0
+    self._raw(0x381, bytes.fromhex("8030400000ddcd05"))
+    self.assertFalse(self._tx(self._spas()))
+    for dat in ("c4ff00072d40", "c4ff00071e2d", "c4ff00070ffd") * 2:
+      self._raw(0x2B0, bytes.fromhex(dat))
+    self.assertTrue(self._tx(self._spas()))
+    self.assertFalse(self._tx(self._spas(angle=0.0)))
 
   def test_spas_needs_all_of_it(self):
     def moving():
