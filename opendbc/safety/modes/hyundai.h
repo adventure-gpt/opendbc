@@ -135,7 +135,42 @@ static uint32_t hyundai_compute_checksum(const CANPacket_t *msg) {
   return chksum;
 }
 
+// WhiskersPilot, TEST VERSION ONLY: parking steering messages (SPAS11) for one test of a parked car. Never merge it into a version for driving.
+// Only with controls off, no wheel turning, the lever in Park and a foot on the brake, so somebody sits in the car. The angle may only be the one the
+// wheel already has, within 2 degrees. The states that ask for steering (3 to 5) only once the power steering itself has said it is ready (2 to 5)
+static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
+  const uint32_t MAX_AGE = 200000U;  // us
+  const int MAX_ANGLE_ERROR = 20;    // 0.1 deg
+
+  const uint8_t state = msg->data[0] & 0xFU;
+  const int angle = to_signed(GET_BYTES_LE(msg, 1, 2), 16);
+
+  const bool parked = safety.hyundai_in_park && !safety.vehicle_moving && safety.brake_pressed && !safety.controls_allowed && !safety.lateral_only;
+  const bool fresh = !safety.safety_rx_checks_invalid && (safety_get_ts_elapsed(safety_ts, safety.hyundai_park_ts) < MAX_AGE) &&
+                     (safety_get_ts_elapsed(safety_ts, safety.hyundai_angle_ts) < MAX_AGE);
+  const bool idle_state = (state <= 2U) || (state == 7U);
+  const bool steps_state = (state <= 5U) && (safety.hyundai_mdps_state >= 2U) && (safety.hyundai_mdps_state <= 5U);
+  const bool angle_ok = !safety_max_limit_check(angle, safety.angle_meas.max + MAX_ANGLE_ERROR, safety.angle_meas.min - MAX_ANGLE_ERROR);
+
+  return parked && fresh && (idle_state || steps_state) && angle_ok;
+}
+
 static void hyundai_rx_hook(const CANPacket_t *msg) {
+  // WhiskersPilot: only the parking steering test reads these
+  if (safety_setup.hyundai_spas_test) {
+    if (msg_matches(msg, 0x2B0U, 0U)) {
+      update_sample(&safety.angle_meas, to_signed(GET_BYTES_LE(msg, 0, 2), 16));
+      safety.hyundai_angle_ts = safety_ts;
+    }
+    if (msg_matches(msg, 0x367U, 0U)) {
+      safety.hyundai_in_park = (msg->data[4] & 0xFU) == 0U;
+      safety.hyundai_park_ts = safety_ts;
+    }
+    if (msg_matches(msg, 0x381U, 0U)) {
+      safety.hyundai_mdps_state = (uint8_t)((GET_BYTES_LE(msg, 0, 2) >> 7) & 0xFU);
+    }
+  }
+
   // SCC12 is on bus 2 for camera-based SCC cars, bus 0 on all others
   if (!safety_setup.hyundai_longitudinal && msg_matches(msg, 0x421U, safety_setup.hyundai_camera_scc ? 2U : 0U)) {
     // 2 bits: 13-14
@@ -284,6 +319,10 @@ static bool hyundai_tx_hook(const CANPacket_t *msg) {
     }
   }
 
+  if ((msg->addr == 0x390U) && !hyundai_spas_tx_allowed(msg)) {
+    tx = false;
+  }
+
   // UDS: Only tester present ("\x02\x3E\x80\x00\x00\x00\x00\x00") allowed on diagnostics address
   if (msg->addr == 0x7D0U) {
     if (GET_BYTES_64_LE(msg, 0, 8) != 0x0000000000803E02ULL) {
@@ -323,6 +362,15 @@ static safety_config hyundai_init(uint16_t param) {
     HYUNDAI_SCC_TX_MSGS
   };
 
+  // WhiskersPilot, TEST VERSION ONLY: see hyundai_spas_tx_allowed
+  static const CanMsg HYUNDAI_SPAS_TEST_TX_MSGS[] = {
+    HYUNDAI_LONG_COMMON_TX_MSGS(0)
+    {0x38D, 0, 8, .check_relay = false},  // FCA11 Bus 0
+    {0x483, 0, 8, .check_relay = false},  // FCA12 Bus 0
+    {0x7D0, 0, 8, .check_relay = false},  // radar UDS TX addr Bus 0 (for radar disable)
+    {0x390, 0, 7, .check_relay = false},  // SPAS11 Bus 0
+  };
+
   static const CanMsg HYUNDAI_CAMERA_SCC_TX_MSGS[] = {
     HYUNDAI_COMMON_TX_MSGS(2)
   };
@@ -333,6 +381,11 @@ static safety_config hyundai_init(uint16_t param) {
 
   hyundai_common_init(param);
   safety_setup.hyundai_legacy = false;
+
+  // WhiskersPilot, TEST VERSION ONLY. On CAN FD the same bit means something else
+  const uint16_t HYUNDAI_PARAM_SPAS_TEST = 32;
+  safety_setup.hyundai_spas_test = safety_setup.hyundai_longitudinal && !safety_setup.hyundai_camera_scc && !safety_setup.hyundai_radar_interceptor &&
+                                   GET_FLAG(param, HYUNDAI_PARAM_SPAS_TEST);
 
   // WhiskersPilot: opt-in "steer after braking", only where openpilot controls the speed: the car's own cruise ends on the brake by itself
   const uint16_t HYUNDAI_PARAM_STEER_AFTER_BRAKING = 32768;
@@ -352,7 +405,18 @@ static safety_config hyundai_init(uint16_t param) {
       HYUNDAI_FCEV_GAS_ADDR_CHECK
     };
 
-    if (safety_setup.hyundai_fcev_gas_signal) {
+    // WhiskersPilot, TEST VERSION ONLY: also the wheel's angle, the lever and the power steering's parking state
+    static const RxCheck hyundai_spas_test_rx_checks[] = {
+      HYUNDAI_COMMON_RX_CHECKS
+      HYUNDAI_WHL_SPD_TCS_RX_CHECKS
+      {.msg = {{0x2B0, 0, 5, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{0x367, 0, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{0x381, 0, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    };
+
+    if (safety_setup.hyundai_spas_test) {
+      SET_RX_CHECKS(hyundai_spas_test_rx_checks, ret);
+    } else if (safety_setup.hyundai_fcev_gas_signal) {
       SET_RX_CHECKS(hyundai_fcev_long_rx_checks, ret);
     } else {
       SET_RX_CHECKS(hyundai_long_rx_checks, ret);
@@ -361,6 +425,8 @@ static safety_config hyundai_init(uint16_t param) {
       SET_TX_MSGS(HYUNDAI_CAMERA_SCC_LONG_TX_MSGS, ret);
     } else if (safety_setup.hyundai_radar_interceptor) {
       SET_TX_MSGS(HYUNDAI_RADAR_INTERCEPTOR_LONG_TX_MSGS, ret);
+    } else if (safety_setup.hyundai_spas_test) {
+      SET_TX_MSGS(HYUNDAI_SPAS_TEST_TX_MSGS, ret);
     } else {
       SET_TX_MSGS(HYUNDAI_LONG_TX_MSGS, ret);
     }

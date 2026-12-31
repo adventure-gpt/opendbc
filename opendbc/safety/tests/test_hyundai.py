@@ -7,6 +7,7 @@ from opendbc.car.hyundai.values import CarControllerParams, HyundaiSafetyFlags
 from opendbc.car.structs import CarParams
 import opendbc.safety.tests.common as common
 import opendbc.safety.tests.hyundai_common as hyundai_common
+from opendbc.safety.tests.libsafety import libsafety_py
 from opendbc.safety.tests.hyundai_common import Buttons
 
 
@@ -506,6 +507,120 @@ class TestHyundaiLongitudinalSafetyRadarInterceptor(TestHyundaiLongitudinalSafet
 
   def test_tester_present_allowed(self, ecu_disable: bool = True):
     super().test_tester_present_allowed(ecu_disable=False)
+
+
+class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
+  """WhiskersPilot, test version only: SPAS11 on a parked car with a foot on the brake"""
+  # the bits the 2020 Sonata uses
+  SAFETY_PARAM = HyundaiSafetyFlags.LONG | HyundaiSafetyFlags.SPAS_TEST
+  TX_MSGS = TestHyundaiLongitudinalSafety.TX_MSGS + [[0x390, 0]]
+
+  def _spas(self, state=2, angle=-6.0, bus=0):
+    raw = round(angle * 10) & 0xffff
+    return libsafety_py.make_CANPacket(0x390, bus, bytes([state, raw & 0xff, raw >> 8, 0x10, 0, 0, 0]))
+
+  def _raw(self, addr, dat):
+    return self._rx(libsafety_py.make_CANPacket(addr, 0, dat))
+
+  def _wheel(self, angle, times=6):
+    raw = round(angle * 10) & 0xffff
+    for _ in range(times):
+      self._raw(0x2B0, bytes([raw & 0xff, raw >> 8, 0, 7, 0]))
+
+  def _gear(self, gear):
+    self._raw(0x367, bytes([0, 0, 0, 0, 0x80 | gear, 0, 0, 0]))
+
+  def _eps(self, state):
+    self._raw(0x381, bytes([(state & 1) << 7, 0x30 | (state >> 1), 0x40, 0, 0, 0, 0, 5]))
+
+  def _park(self, eps=1):
+    self._gear(0)
+    self._wheel(-6.0)
+    self._eps(eps)
+    self._rx(self._speed_msg(0))
+    self._rx(self._user_brake_msg(True))
+    self.safety.set_controls_allowed(False)
+
+  def test_spas_parked(self):
+    self.assertFalse(self._tx(self._spas()))  # nothing received yet
+    self._park()
+    self.assertTrue(self._tx(self._spas()))
+    for bus in (1, 2):
+      self.assertFalse(self._tx(self._spas(bus=bus)))
+
+  def test_spas_needs_all_of_it(self):
+    def moving():
+      for _ in range(6):
+        self._rx(self._speed_msg(self.STANDSTILL_THRESHOLD + 1))
+    for breaks in (lambda: self._gear(5), lambda: self._gear(7), moving, lambda: self._rx(self._user_brake_msg(False)),
+                   lambda: self.safety.set_controls_allowed(True)):
+      self._park()
+      self.assertTrue(self._tx(self._spas()))
+      breaks()
+      self.assertFalse(self._tx(self._spas()))
+
+  def test_spas_lateral_only(self):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, self.SAFETY_PARAM | HyundaiSafetyFlags.STEER_AFTER_BRAKING)
+    self.safety.init_tests()
+    self._park()
+    self._rx(self._user_brake_msg(False))
+    self._rx(self._button_msg(Buttons.SET))
+    self._rx(self._button_msg(Buttons.NONE))
+    self.assertTrue(self.safety.get_controls_allowed())
+    self._rx(self._user_brake_msg(True))
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.assertTrue(self.safety.safety_a.state.lateral_only)
+    self.assertFalse(self._tx(self._spas()))
+
+  def test_spas_stale_messages(self):
+    for refresh in (lambda: self._gear(0), lambda: self._wheel(-6.0)):  # only one of the two goes on
+      self._park()
+      self.safety.set_timer(0)
+      self._park()
+      self.safety.set_timer(150000)
+      self.assertTrue(self._tx(self._spas()))
+      self.safety.set_timer(250000)
+      refresh()
+      self.assertFalse(self._tx(self._spas()))
+      self.safety.set_timer(0)
+
+  def test_spas_car_messages_missing(self):
+    self._park()
+    self.safety.set_timer(3000000)
+    self.safety.safety_tick()
+    self._gear(0)
+    self._wheel(-6.0)
+    self.assertFalse(self._tx(self._spas()))
+    self.safety.set_timer(0)
+
+  def test_spas_angle(self):
+    for wheel in (-400.0, -6.0, 0.0, 90.0):
+      self._park()
+      self._wheel(wheel)
+      for error in (-300.0, -10.0, -2.1, -2.0, 0.0, 2.0, 2.1, 10.0, 300.0):
+        self.assertEqual(abs(error) <= 2.0, self._tx(self._spas(angle=wheel + error)), (wheel, error))
+
+  def test_spas_steering_states_only_when_the_eps_is_ready(self):
+    for eps in range(16):
+      self._park(eps)
+      for state in range(16):
+        allowed = state in (0, 1, 2, 7) or (state in (3, 4, 5) and eps in (2, 3, 4, 5))
+        self.assertEqual(allowed, self._tx(self._spas(state)), (eps, state))
+
+  def test_spas_only_with_the_option(self):
+    long = HyundaiSafetyFlags.LONG
+    test = HyundaiSafetyFlags.SPAS_TEST
+    for param in (0, long, test, long | test | HyundaiSafetyFlags.CAMERA_SCC, long | test | HyundaiSafetyFlags.RADAR_INTERCEPTOR, 44036):
+      self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, param)
+      self.safety.init_tests()
+      self._park(2)
+      for state in range(16):
+        self.assertFalse(self._tx(self._spas(state)), param)
+    # what the car really gets in the test
+    self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, 44036 | test)
+    self.safety.init_tests()
+    self._park()
+    self.assertTrue(self._tx(self._spas()))
 
 
 class TestHyundaiLongitudinalSafetyCameraSCC(hyundai_common.HyundaiLongitudinalBase, TestHyundaiSafety):

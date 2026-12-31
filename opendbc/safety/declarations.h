@@ -333,6 +333,12 @@ typedef struct {
 
   uint8_t hyundai_last_button_interaction;  // button messages since the user pressed an enable button
 
+  // WhiskersPilot, parking steering test only
+  bool hyundai_in_park;
+  uint8_t hyundai_mdps_state;     // CF_Mdps_Stat, what the power steering says about its parking function
+  uint32_t hyundai_park_ts;
+  uint32_t hyundai_angle_ts;
+
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
   // TODO: Only LKAS (non-emergency) is currently supported since we've only seen it
@@ -383,6 +389,7 @@ typedef struct {
   bool hyundai_set_speed_buttons;
   bool hyundai_low_speed_torque;
   bool hyundai_low_speed_torque_rate;
+  bool hyundai_spas_test;
 
   bool nissan_alt_eps;
 
