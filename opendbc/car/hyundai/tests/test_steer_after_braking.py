@@ -59,6 +59,15 @@ class TestSteerAfterBraking(unittest.TestCase):
     self.assertEqual(drive.step(gas=True, long_active=False)[:2], (0, 4), "the gas while only steering doesn't bring the cruise back")
     self.assertEqual(drive.step()[:2], (1, 1), "Set or Resume does")
 
+  def test_the_option_comes_after_the_controller(self):
+    # as in card. The car was told 2 through every braking then, and opened the throttle against the driver's brake
+    CP = sonata(option=False)
+    drive = Drive(CP)
+    allow_steer_after_braking(CP)
+    drive.step()
+    for brake in (True, True, False):
+      self.assertEqual(drive.step(brake=brake, long_active=False)[:2], (0, 4))
+
   def test_the_gas_is_as_it_was(self):
     drive = Drive(sonata())
     drive.step()
@@ -67,7 +76,7 @@ class TestSteerAfterBraking(unittest.TestCase):
   def test_without_the_option(self):
     drive = Drive(sonata(option=False))
     drive.step()
-    self.assertEqual(drive.step(brake=True, long_active=False)[:2], (2, 2))
+    self.assertEqual(drive.step(brake=True, long_active=False)[:2], (0, 4))
     self.assertEqual(drive.step(enabled=False, long_active=False)[:2], (0, 4))
 
 
