@@ -215,7 +215,7 @@ static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
 // lever in Park, no wheel turning, a foot on the brake, controls off. 20 mph, and at most 2 s of each message before the car is switched off.
 // The real sender uses the same address, so both at once would be an error on the bus. A false one has to come right after a real one, long before the next
 //
-// Rolling: 2 km/h in the engine computer's message only, on a lot: in Drive, 4.5 to 14 mph by the wheels, controls allowed, no foot on the brake. Any press of
+// Rolling: 0 km/h in the engine computer's message only, on a lot: in Drive, 4.5 to 14 mph by the wheels, controls allowed, no foot on the brake. Any press of
 // the brake ends it. 2 s per start. With the 45 mph cap 27 to 33.5 mph instead. The limits for the angle go by the wheels' speed, which is never faked while rolling
 // Without the test's bit neither message is in panda's list, so this isn't even asked
 static bool hyundai_false_speed_allowed(const CANPacket_t *msg) {
@@ -239,7 +239,7 @@ static bool hyundai_false_speed_allowed(const CANPacket_t *msg) {
         copied |= (start != 0U) && (safety.hyundai_ems366[i] == start) && (safety.hyundai_ems366_rest[i] == rest);
       }
       const int which = parked ? 0 : 2;
-      allowed = copied && (msg->data[5] == (parked ? 32U : 2U)) && (safety_get_ts_elapsed(safety_ts, safety.hyundai_ems366_ts) < 8000U) &&
+      allowed = copied && (msg->data[5] == (parked ? 32U : 0U)) && (safety_get_ts_elapsed(safety_ts, safety.hyundai_ems366_ts) < 8000U) &&
                 (safety.hyundai_fakes[which] < 200U);
       safety.hyundai_fakes[which] += allowed ? 1U : 0U;
     } else {                    // wheel speeds, 50 Hz, 1/32 km/h

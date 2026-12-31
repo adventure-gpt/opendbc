@@ -802,7 +802,7 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
         n += self._false(wheels)
       self.assertEqual(n, most)
 
-  LOW = bytes.fromhex("11a60c110e0201")
+  LOW = bytes.fromhex("11a60c110e0001")
 
   def _rolls(self, speed=4.5):
     self._drive(speed)
@@ -848,7 +848,7 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
     self._later()
     self._rolls()
     for kph in range(256):
-      self.assertEqual(kph == 2, self._false(dat=bytes([*self.LOW[:5], kph, 1])), kph)
+      self.assertEqual(kph == 0, self._false(dat=bytes([*self.LOW[:5], kph, 1])), kph)
     for kph in (0, 2, 32):
       self.assertFalse(self._false(True, bytes([0, 0]) * 4 if kph == 0 else bytes([kph * 32 & 0xFF, kph * 32 >> 8]) * 4))  # never the wheels
     self._later()
