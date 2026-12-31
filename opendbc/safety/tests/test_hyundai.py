@@ -514,7 +514,7 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
   """WhiskersPilot, test version only: SPAS11 on a parked car with a foot on the brake"""
   # the bits the 2020 Sonata uses
   SAFETY_PARAM = HyundaiSafetyFlags.LONG | HyundaiSafetyFlags.SPAS_TEST
-  TX_MSGS = TestHyundaiLongitudinalSafety.TX_MSGS + [[0x390, 0]]
+  TX_MSGS = TestHyundaiLongitudinalSafety.TX_MSGS + [[0x390, 0], [0x366, 0], [0x386, 0]]
 
   def _spas(self, state=2, angle=-6.0, bus=0):
     raw = round(angle * 10) & 0xffff
@@ -672,10 +672,93 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
         self._later()
         self._drive(speed, eps)
         self.assertEqual(eps in (2, 3, 4, 5), self._tx(self._spas(5, 0.0)), eps)
+        self.assertEqual(eps in (2, 3, 4, 5, 7), self._tx(self._spas(3, 0.0)), eps)
       for state in (6, *range(8, 16)):
         self._later()
         self._drive(speed)
         self.assertFalse(self._tx(self._spas(state, 0.0)))
+
+  def test_rx_reads_only_signal_bits(self):
+    # 0x366 is remembered whole on purpose: a false one has to be a copy of it, but for the speed
+    every = self._rx_check_builders
+    self._rx_check_builders = lambda: [check for check in every() if check[1].addr != 0x366]
+    super().test_rx_reads_only_signal_bits()
+
+  REAL = bytes.fromhex("11a60c110e0001")  # Sonata, 2026-12-31, engine on in Park
+  FALSE = bytes.fromhex("11a60c110e2001")
+
+  def _false(self, wheels=False, dat=None, bus=0):
+    dat = dat or (bytes([0, 4, 0, 4, 0, 4, 0, 4]) if wheels else self.FALSE)
+    return self._tx(libsafety_py.make_CANPacket(0x386 if wheels else 0x366, bus, dat))
+
+  def _stands(self):
+    self._park()
+    self._raw(0x366, self.REAL)
+    self._rx(self._speed_msg(0))
+
+  def test_false_speed(self):
+    for wheels in (False, True):
+      self.safety.init_tests()
+      self._later()
+      self.assertFalse(self._false(wheels))  # nothing received yet
+      self._stands()
+      self.assertTrue(self._false(wheels))
+      for bus in (1, 2):
+        self.assertFalse(self._false(wheels, bus=bus))
+    for dat in ("11a60c110e2101", "11a60c110e1f01", "11a60c110e0001", "12a60c110e2001", "11a70c110e2001", "11a60c120e2001", "11a60c110f2001", "11a60c110e2000"):
+      self.assertFalse(self._false(dat=bytes.fromhex(dat)), dat)
+    for i in range(0, 8, 2):
+      dat = bytearray([0, 4] * 4)
+      dat[i] = 1
+      self.assertFalse(self._false(True, bytes(dat)))
+
+  def test_false_speed_copies_one_of_the_last_four(self):
+    self._later()
+    self._stands()
+    for n in range(1, 5):
+      self._raw(0x366, bytes([n, 0, 0, 0, 0, 0, 1]))
+      self.assertEqual(n < 4, self._false())
+
+  def test_false_speed_only_right_after_the_real_one(self):
+    for wheels, most in ((False, 8000), (True, 17000)):
+      for us in (0, most - 1, most, 10000 if not wheels else 20000, 150000):
+        self._later()
+        self._stands()
+        self._later(us)
+        self.assertEqual(us < most, self._false(wheels), (wheels, us))
+
+  def test_false_speed_only_parked(self):
+    def moving():
+      for _ in range(6):
+        self._rx(self._speed_msg(self.STANDSTILL_THRESHOLD + 1))
+    changes = [lambda g=g: self._gear(g) for g in range(1, 16)]
+    changes += [moving, lambda: self._rx(self._user_brake_msg(False)), lambda: self.safety.set_controls_allowed(True)]
+    for wheels in (False, True):
+      for i, change in enumerate(changes):
+        self.safety.init_tests()
+        self._later()
+        self._stands()
+        self.assertTrue(self._false(wheels))
+        change()
+        self.assertFalse(self._false(wheels), i)
+
+  def test_false_speed_for_two_seconds_per_start(self):
+    for wheels, most in ((False, 200), (True, 100)):
+      self.safety.init_tests()
+      self._later()
+      n = 0
+      for _ in range(500):
+        self._later(20000)
+        self._stands()
+        n += self._false(wheels)
+      self.assertEqual(n, most)
+
+  def test_false_speed_without_the_test(self):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, HyundaiSafetyFlags.LONG)
+    self.safety.init_tests()
+    self._later()
+    self._stands()
+    self.assertFalse(self._false() or self._false(True))
 
   def test_spas_only_in_drive(self):
     self._caps(90)
@@ -788,7 +871,7 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
     for eps in range(16):
       self._park(eps)
       for state in range(16):
-        allowed = state in (0, 1, 2, 7) or (state in (3, 4, 5) and eps in (2, 3, 4, 5))
+        allowed = state in (0, 1, 2, 7) or (state in (3, 4, 5) and eps in (2, 3, 4, 5)) or (state == 3 and eps == 7)
         self.assertEqual(allowed, self._tx(self._spas(state)), (eps, state))
 
   def test_spas_only_with_the_option(self):
