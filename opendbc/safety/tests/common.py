@@ -1135,7 +1135,7 @@ class SafetyTest(SafetyTestBase):
             if {attr, current_test}.issubset({'TestHyundaiLongitudinalSafety', 'TestHyundaiLongitudinalSafetyCameraSCC', 'TestHyundaiSafetyFCEVLong',
                                               'TestHyundaiLongitudinalSafetyStrongBraking', 'TestHyundaiLongitudinalSafetyRadarInterceptor',
                                               'TestHyundaiLongitudinalSafetyLowSpeedTorque',
-                                              'TestHyundaiLongitudinalSafetyLowSpeedTorqueRate',
+                                              'TestHyundaiLongitudinalSafetyLowSpeedTorqueRate', 'TestHyundaiLongitudinalSafetySpasTest',
                                               'TestHyundaiLongitudinalSafetySteerAfterBraking'}):
               continue
             volkswagen_shared = ('TestVolkswagenMqb', 'TestVolkswagenMlb', 'TestVolkswagenMeb')

@@ -68,6 +68,7 @@ class HyundaiSafetyFlags(IntFlag):
   CAMERA_SCC = 8
   CANFD_LKA_STEER_MSG = 16
   CANFD_ALT_BUTTONS = 32
+  SPAS_TEST = 32  # WhiskersPilot, test version only: parking steering messages on a parked car, not with CAN FD
   ALT_LIMITS = 64
   CANFD_LKA_STEER_MSG_ALT = 128
   FCEV_GAS = 256
@@ -100,6 +101,14 @@ def allow_steer_after_braking(CP) -> bool:
 def steers_after_braking(CP) -> bool:
   return CP.brand == "hyundai" and CP.openpilotLongitudinalControl and len(CP.safetyConfigs) > 0 and not CP.flags & HyundaiFlags.CANFD and \
          bool(CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.STEER_AFTER_BRAKING)
+
+
+def allow_spas_test(CP) -> bool:
+  """TEST VERSION ONLY: let panda pass SPAS11 on a parked 2020 Sonata, and return whether that applies."""
+  applies = CP.carFingerprint == CAR.HYUNDAI_SONATA and CP.openpilotLongitudinalControl and len(CP.safetyConfigs) > 0
+  if applies:
+    CP.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.SPAS_TEST.value
+  return bool(applies)
 
 
 def allow_low_speed_torque(CP) -> bool:
