@@ -211,6 +211,38 @@ static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
   return allowed;
 }
 
+// WhiskersPilot: 0 km/h in the engine computer's speed message (0x366), for the power steering, which takes parking steering messages at no other speed.
+// The DBC names only the power steering as its reader. Only for steering by angle on a drive: in Drive, rolling, controls allowed, no foot on the brake, and
+// SPAS11 that asks for steering was let through just now, or is about to be: 0.5 s for the handshake, and only after a pause in the false speeds.
+// The real sender uses the same address, so both at once would be an error on the bus: one false message right after each real one, long before the next.
+// It is a copy of a real one but for the speed. The limits for the angle go by the wheels' speed (0x386), which is never faked
+static bool hyundai_false_speed_allowed(const CANPacket_t *msg) {
+  const bool fresh = !safety.safety_rx_checks_invalid && (safety_get_ts_elapsed(safety_ts, safety.hyundai_park_ts) < 200000U);
+  const bool driving = safety.hyundai_in_drive && safety.vehicle_moving && safety.controls_allowed && !safety.brake_pressed && !safety.lateral_only;
+
+  if (safety_get_ts_elapsed(safety_ts, safety.hyundai_false_speed_ts) > 50000U) {
+    safety.hyundai_false_speed_begin = safety_ts;
+  }
+  safety.hyundai_false_speed_ts = safety_ts;
+  const bool begins = safety_get_ts_elapsed(safety_ts, safety.hyundai_false_speed_begin) < 500000U;
+  const bool steers = safety.hyundai_spas_steers && (safety_get_ts_elapsed(safety_ts, safety.hyundai_spas_ts) < 200000U);
+
+  // one of the last four, as they come in bunches. Real ones never start with four zeros
+  const uint32_t start = GET_BYTES_LE(msg, 0, 4);
+  const uint32_t rest = msg->data[4] | ((uint32_t)msg->data[6] << 8);
+  bool copied = false;
+  for (int i = 0; i < 4; i++) {
+    copied |= (start != 0U) && (safety.hyundai_ems366[i] == start) && (safety.hyundai_ems366_rest[i] == rest);
+  }
+
+  const bool in_time = !safety.hyundai_ems366_answered && (safety_get_ts_elapsed(safety_ts, safety.hyundai_ems366_ts) < 8000U);
+  const bool allowed = fresh && driving && (begins || steers) && copied && in_time && (msg->data[5] == 0U);
+  if (allowed) {
+    safety.hyundai_ems366_answered = true;
+  }
+  return allowed;
+}
+
 static void hyundai_rx_hook(const CANPacket_t *msg) {
   // WhiskersPilot: only the parking steering test reads these
   if (safety_setup.hyundai_spas_test) {
@@ -222,6 +254,16 @@ static void hyundai_rx_hook(const CANPacket_t *msg) {
       safety.hyundai_in_park = (msg->data[4] & 0xFU) == 0U;
       safety.hyundai_in_drive = (msg->data[4] & 0xFU) == 5U;
       safety.hyundai_park_ts = safety_ts;
+    }
+    if (msg_matches(msg, 0x366U, 0U)) {
+      for (int i = 3; i > 0; i--) {
+        safety.hyundai_ems366[i] = safety.hyundai_ems366[i - 1];
+        safety.hyundai_ems366_rest[i] = safety.hyundai_ems366_rest[i - 1];
+      }
+      safety.hyundai_ems366[0] = GET_BYTES_LE(msg, 0, 4);
+      safety.hyundai_ems366_rest[0] = msg->data[4] | ((uint32_t)msg->data[6] << 8);
+      safety.hyundai_ems366_ts = safety_ts;
+      safety.hyundai_ems366_answered = false;
     }
     if (msg_matches(msg, 0x381U, 0U)) {
       safety.hyundai_mdps_state = (uint8_t)((GET_BYTES_LE(msg, 0, 2) >> 7) & 0xFU);
@@ -386,6 +428,10 @@ static bool hyundai_tx_hook(const CANPacket_t *msg) {
     tx = false;
   }
 
+  if ((msg->addr == 0x366U) && !hyundai_false_speed_allowed(msg)) {
+    tx = false;
+  }
+
   // UDS: Only tester present ("\x02\x3E\x80\x00\x00\x00\x00\x00") allowed on diagnostics address
   if (msg->addr == 0x7D0U) {
     if (GET_BYTES_64_LE(msg, 0, 8) != 0x0000000000803E02ULL) {
@@ -432,6 +478,7 @@ static safety_config hyundai_init(uint16_t param) {
     {0x483, 0, 8, .check_relay = false},  // FCA12 Bus 0
     {0x7D0, 0, 8, .check_relay = false},  // radar UDS TX addr Bus 0 (for radar disable)
     {0x390, 0, 7, .check_relay = false},  // SPAS11 Bus 0
+    {0x366, 0, 7, .check_relay = false},  // EMS_366 Bus 0, see hyundai_false_speed_allowed
   };
 
   static const CanMsg HYUNDAI_CAMERA_SCC_TX_MSGS[] = {
@@ -479,6 +526,7 @@ static safety_config hyundai_init(uint16_t param) {
       HYUNDAI_WHL_SPD_TCS_RX_CHECKS
       {.msg = {{0x2B0, 0, 6, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
       {.msg = {{0x367, 0, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{0x366, 0, 7, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
       {.msg = {{0x381, 0, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
     };
 

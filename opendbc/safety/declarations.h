@@ -342,6 +342,12 @@ typedef struct {
   int hyundai_spas_angle;         // the last parking steering angle that was let through, 0.1 deg
   uint32_t hyundai_spas_ts;
   bool hyundai_spas_steers;       // the last one asked for steering
+  uint32_t hyundai_ems366[4];     // the engine computer's last four speed messages, without their speed: bytes 0 to 3
+  uint32_t hyundai_ems366_rest[4];  // and bytes 4 and 6
+  uint32_t hyundai_ems366_ts;
+  bool hyundai_ems366_answered;   // a false one has followed the last of them
+  uint32_t hyundai_false_speed_ts;  // the last try to send a false one, let through or not
+  uint32_t hyundai_false_speed_begin;
 
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
