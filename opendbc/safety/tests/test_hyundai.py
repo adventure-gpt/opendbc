@@ -605,11 +605,44 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
     self.safety.set_timer(0)
 
   def test_spas_angle(self):
+    # the first message has to be at the wheel's angle
+    now = 0
     for wheel in (-400.0, -6.0, 0.0, 90.0):
-      self._park()
-      self._wheel(wheel)
       for error in (-300.0, -10.0, -2.1, -2.0, 0.0, 2.0, 2.1, 10.0, 300.0):
+        now += 1000000
+        self.safety.init_tests()
+        self.safety.set_timer(now)
+        self._park()
+        self._wheel(wheel)
         self.assertEqual(abs(error) <= 2.0, self._tx(self._spas(angle=wheel + error)), (wheel, error))
+    self.safety.set_timer(0)
+
+  def test_spas_angle_moves_away_in_small_steps(self):
+    for sign in (-1, 1):
+      self.safety.init_tests()
+      self.safety.set_timer(1000000)
+      self._park(5)
+      self._wheel(0.0)
+      for i in range(226):
+        self.assertTrue(self._tx(self._spas(5, angle=sign * 2.0 * i)), i)
+        self.assertFalse(self._tx(self._spas(5, angle=sign * (2.0 * i + 2.1))), i)
+      self.assertFalse(self._tx(self._spas(5, angle=sign * 450.1)))
+      self.assertTrue(self._tx(self._spas(7, angle=0.0)))   # back to the wheel's own angle at any time
+      self.assertFalse(self._tx(self._spas(5, angle=sign * 450.0)))
+    self.safety.set_timer(0)
+
+  def test_spas_angle_starts_over_after_a_gap(self):
+    self.safety.set_timer(1000000)
+    self._park(5)
+    self._wheel(0.0)
+    for angle in (0.0, 2.0, 4.0, 6.0):
+      self.assertTrue(self._tx(self._spas(5, angle=angle)))
+    self.safety.set_timer(1250000)
+    self._park(5)
+    self._wheel(0.0)
+    self.assertFalse(self._tx(self._spas(5, angle=6.0)))
+    self.assertTrue(self._tx(self._spas(5, angle=0.0)))
+    self.safety.set_timer(0)
 
   def test_spas_steering_states_only_when_the_eps_is_ready(self):
     for eps in range(16):

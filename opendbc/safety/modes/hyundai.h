@@ -136,11 +136,13 @@ static uint32_t hyundai_compute_checksum(const CANPacket_t *msg) {
 }
 
 // WhiskersPilot, TEST VERSION ONLY: parking steering messages (SPAS11) for one test of a parked car. Never merge it into a version for driving.
-// Only with controls off, no wheel turning, the lever in Park and a foot on the brake, so somebody sits in the car. The angle may only be the one the
-// wheel already has, within 2 degrees. The states that ask for steering (3 to 5) only once the power steering itself has said it is ready (2 to 5)
+// Only with controls off, no wheel turning, the lever in Park and a foot on the brake, so somebody sits in the car. The angle may differ
+// from the wheel's, but it starts at the wheel's, moves at most 2 degrees per message and stays within 450 degrees, short of the lock.
+// The states that ask for steering (3 to 5) only once the power steering itself has said it is ready (2 to 5)
 static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
   const uint32_t MAX_AGE = 200000U;  // us
-  const int MAX_ANGLE_ERROR = 20;    // 0.1 deg
+  const int MAX_ANGLE_STEP = 20;     // 0.1 deg
+  const int MAX_ANGLE = 4500;
 
   const uint8_t state = msg->data[0] & 0xFU;
   const int angle = to_signed(GET_BYTES_LE(msg, 1, 2), 16);
@@ -150,9 +152,17 @@ static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
                      (safety_get_ts_elapsed(safety_ts, safety.hyundai_angle_ts) < MAX_AGE);
   const bool idle_state = (state <= 2U) || (state == 7U);
   const bool steps_state = (state <= 5U) && (safety.hyundai_mdps_state >= 2U) && (safety.hyundai_mdps_state <= 5U);
-  const bool angle_ok = !safety_max_limit_check(angle, safety.angle_meas.max + MAX_ANGLE_ERROR, safety.angle_meas.min - MAX_ANGLE_ERROR);
+  const bool at_wheel = !safety_max_limit_check(angle, safety.angle_meas.max + MAX_ANGLE_STEP, safety.angle_meas.min - MAX_ANGLE_STEP);
+  const bool goes_on = (safety_get_ts_elapsed(safety_ts, safety.hyundai_spas_ts) < MAX_AGE) &&
+                       !safety_max_limit_check(angle, safety.hyundai_spas_angle + MAX_ANGLE_STEP, safety.hyundai_spas_angle - MAX_ANGLE_STEP);
+  const bool angle_ok = (at_wheel || goes_on) && !safety_max_limit_check(angle, MAX_ANGLE, -MAX_ANGLE);
 
-  return parked && fresh && (idle_state || steps_state) && angle_ok;
+  const bool allowed = parked && fresh && (idle_state || steps_state) && angle_ok;
+  if (allowed) {
+    safety.hyundai_spas_angle = angle;
+    safety.hyundai_spas_ts = safety_ts;
+  }
+  return allowed;
 }
 
 static void hyundai_rx_hook(const CANPacket_t *msg) {

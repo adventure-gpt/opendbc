@@ -338,6 +338,8 @@ typedef struct {
   uint8_t hyundai_mdps_state;     // CF_Mdps_Stat, what the power steering says about its parking function
   uint32_t hyundai_park_ts;
   uint32_t hyundai_angle_ts;
+  int hyundai_spas_angle;         // the last parking steering angle that was let through, 0.1 deg
+  uint32_t hyundai_spas_ts;
 
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
