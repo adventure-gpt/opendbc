@@ -213,6 +213,7 @@ class TestHyundaiSafetyLowSpeedTorque(TestHyundaiSafety, common.VehicleSpeedSafe
 
   MAX_TORQUE_LOOKUP = CarControllerParams.STEER_MAX_LOW_SPEED
   DYNAMIC_MAX_TORQUE = True
+  SLOW = 10  # m/s, within the higher limit
 
   def _speed_msg(self, speed):
     return self.packer.make_can_msg_safety("WHL_SPD11", 0, {"WHL_SPD_%s" % s: speed * 3.6 for s in ("FL", "RR")})
@@ -231,7 +232,7 @@ class TestHyundaiSafetyLowSpeedTorque(TestHyundaiSafety, common.VehicleSpeedSafe
     self._reset_speed_measurement(25)
     self._set_prev_torque(409)
     self.assertFalse(self._tx(self._torque_cmd_msg(409)))
-    self._rx(self._speed_msg(10))
+    self._rx(self._speed_msg(self.SLOW))
     self._set_prev_torque(409)
     self.assertTrue(self._tx(self._torque_cmd_msg(409)))
 
@@ -251,10 +252,13 @@ class TestHyundaiSafetySteeringLotTest(TestHyundaiSafetyLowSpeedTorque):
   SAFETY_PARAM = HyundaiSafetyFlags.STEERING_LOT_TEST
 
   MAX_TORQUE_LOOKUP = CarControllerParams.STEER_MAX_LOT_TEST
+  SLOW = 1
+  # the limit falls by 64 per m/s, so at whole numbers the 0.03 km/h steps of the wheel speeds would decide the last unit
+  _torque_speed_range = (0, 1, 2.5, 3.7, 4.5, 5.5, 10, 25)
 
   def test_limits(self):
     self.safety.set_controls_allowed(True)
-    for speed, limit in ((0, 512), (2, 512), (2.95, 512), (4, 449), (5.1, 385), (9, 385), (25, 385), (40, 385)):  # 4 m/s is halfway
+    for speed, limit in ((0, 512), (2, 512), (2.95, 512), (3.7, 468), (4.5, 417), (5.1, 385), (9, 385), (25, 385), (40, 385)):
       self._reset_speed_measurement(speed)
       for torque in (limit, -limit, limit + 1, -limit - 1):
         self._set_prev_torque(torque)
@@ -352,6 +356,7 @@ class TestHyundaiLongitudinalSafetySteeringLotTest(TestHyundaiLongitudinalSafety
   MIN_ACCEL = CarControllerParams.ACCEL_MIN_STRONG
   STANDSTILL_THRESHOLD = TestHyundaiSafetyLowSpeedTorque.STANDSTILL_THRESHOLD
   MAX_TORQUE_LOOKUP = CarControllerParams.STEER_MAX_LOT_TEST
+  _torque_speed_range = TestHyundaiSafetySteeringLotTest._torque_speed_range
   DYNAMIC_MAX_TORQUE = True
   MAX_RATE_UP = CarControllerParams.STEER_DELTA_UP_LOW_SPEED
   MAX_RT_DELTA = 150
