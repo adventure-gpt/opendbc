@@ -819,6 +819,8 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
       for bit in range(8):
         dat = bytearray(self.FALSE)
         dat[i] ^= 1 << bit
+        if (i, bit) == (5, 0):                     # 1 km/h is the other one that it may say
+          continue
         self._rolls()
         self.assertFalse(self._false(bytes(dat)), (i, bit))
     self.assertTrue(self._false())
@@ -884,13 +886,13 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
       self.assertEqual((msg[0].checksum, msg[0].returned, msg[0].rejected), (0xA5, 0, 0))
     return [(msg[0].addr, msg[0].bus, bytes(msg[0].data[0:DLC_TO_LEN[msg[0].data_len_code]]))] * n
 
-  def _real(self, dat=None):
+  def _real(self, dat=None, kph=0):
     """A real message, and whether panda answered it"""
     self._raw(0x366, dat or self.ROLLS)
     own = self._own()
     if own:
       want = bytearray(dat or self.ROLLS)
-      want[5] = 0
+      want[5] = kph
       self.assertEqual(own, [(0x366, 0, bytes(want))])
     return bool(own)
 
@@ -921,6 +923,44 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
       self._rx(libsafety_py.make_CANPacket(address, bus, self.ROLLS))
       self.assertEqual(self._own(), [], (address, bus))
     self.assertFalse(self._real(bytes([0, 0, 0, 0, 1, 72, 3])))
+
+  def _says(self, state):
+    self._rx(libsafety_py.make_CANPacket(0x381, 0, bytes([(state & 1) << 7, state >> 1, 0, 0, 0, 0, 0, 0])))
+
+  def test_one_instead_of_zero(self):
+    self._caps(90)
+    for first in range(256):
+      self._later()
+      self._rolls()
+      self.assertEqual(first <= 1, self._false(self.FALSE[:5] + bytes([first]) + self.FALSE[6:]), first)
+    for first, one in ((1, 1), (0, 0), (1, 1)):      # the last first one counts
+      self._later()
+      self._rolls()
+      self._own()
+      self.assertTrue(self._false(self.FALSE[:5] + bytes([first]) + self.FALSE[6:]))
+      for state in (1, 2, 3, 4, 5, 5, 6, 7, 8, 5, 15, 0):
+        self._later(10000)
+        self._drive(5.0)
+        self.assertTrue(self._tx(self._spas(5, 0.0)))
+        self._says(state)
+        self.assertTrue(self._real(kph=one if state == 5 else 0), (first, state))
+
+  def test_one_ends_like_zero(self):
+    self._caps(90)
+    for end in (lambda: self._tx(self._spas(7, 0.0)), lambda: self._rx(self._user_brake_msg(True)), lambda: self.safety.set_controls_allowed(False)):
+      self.safety.init_tests()
+      for name in ("lateral_only", "safety_rx_checks_invalid"):
+        self._state(name, False)
+      self._later()
+      self._rolls()
+      self._own()
+      self.assertTrue(self._false(self.FALSE[:5] + b"\1" + self.FALSE[6:]))
+      self._later(10000)
+      self.assertTrue(self._tx(self._spas(5, 0.0)))
+      self._says(5)
+      self.assertTrue(self._real(kph=1))
+      end()
+      self.assertFalse(self._real())
 
   def test_panda_never_begins_by_itself(self):
     self._caps(90)

@@ -285,6 +285,9 @@ static bool hyundai_torque_begins(int desired_torque) {
 // openpilot only sends the first one. From then on panda answers each real one itself (hyundai_reply_hook), within a fraction of a millisecond instead of 6 to 10:
 // on the drives of 2026-12-31 the power steering heard the real speed for most of the time, and let go of the angle after 0.1 s at most. It ends with a state 7,
 // with anything that the first one needs too, and 0.2 s after the last SPAS11, if openpilot has died.
+//
+// If openpilot's first one says 1 km/h, panda's answers do too, but only while the power steering is at 5 (steering by angle). It was never seen to begin at
+// more than 0, and has gone on at a true 1 to 6 km/h for 15 s. That is to find out whether its check of a standing car at 41 km/h and more looks for exactly 0
 static bool hyundai_false_speed_now(void) {
   const bool fresh = !safety.safety_rx_checks_invalid && (safety_get_ts_elapsed(safety_ts, safety.hyundai_park_ts) < 200000U);
   const bool slow_enough = (safety_setup.hyundai_spas_speed_cap <= 0.f) || (vehicle_speed_ms(safety.vehicle_speed.max) < safety_setup.hyundai_spas_speed_cap);
@@ -311,8 +314,9 @@ static bool hyundai_false_speed_allowed(const CANPacket_t *msg) {
   }
 
   const bool in_time = !safety.hyundai_ems366_answered && (safety_get_ts_elapsed(safety_ts, safety.hyundai_ems366_ts) < 8000U);
-  const bool allowed = now && copied && in_time && (msg->data[5] == 0U);
+  const bool allowed = now && copied && in_time && (msg->data[5] <= 1U);
   if (allowed) {
+    safety.hyundai_false_speed_one = msg->data[5] == 1U;
     safety.hyundai_ems366_answered = true;
     safety.hyundai_false_speed_goes_on = true;
   }
@@ -327,7 +331,7 @@ static bool hyundai_reply_hook(const CANPacket_t *msg, CANPacket_t *reply) {
     safety.hyundai_false_speed_goes_on = hyundai_false_speed_now() && no_pause;
     replies = safety.hyundai_false_speed_goes_on && (GET_BYTES_LE(msg, 0, 4) != 0U);
     if (replies) {
-      reply->data[5] = 0U;
+      reply->data[5] = (safety.hyundai_false_speed_one && (safety.hyundai_mdps_state == 5U)) ? 1U : 0U;
       safety.hyundai_ems366_answered = true;
     }
   }
