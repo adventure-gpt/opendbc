@@ -77,6 +77,7 @@ class HyundaiSafetyFlags(IntFlag):
   LOW_SPEED_TORQUE_RATE = 1024  # opt-in, not with ALT_LIMITS, ALT_LIMITS_2 or CAN FD. The bit upstream would take next: check after a sync
   LOW_SPEED_TORQUE = 2048  # opt-in, not with ALT_LIMITS, ALT_LIMITS_2 or CAN FD
   SET_SPEED_BUTTONS = 4096  # opt-in, needs stock longitudinal
+  SPAS_STRAIGHTEN = 4096  # opt-in, only together with SPAS_TEST, which needs openpilot longitudinal. There is no free bit left
   STRONG_BRAKING = 8192
   RADAR_INTERCEPTOR = 16384
   STEER_AFTER_BRAKING = 32768  # opt-in, needs openpilot longitudinal, not with CAN FD
@@ -113,6 +114,16 @@ def allow_spas_test(CP, cap: int = 12) -> bool:
   if applies:
     CP.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.SPAS_TEST.value | SPAS_CAPS[cap]
   return bool(applies)
+
+
+def allow_spas_straighten(CP) -> bool:
+  """Let panda pass SPAS11 that turns the parked car's wheel toward the middle without a foot on the brake, and return whether that applies: only after
+  allow_spas_test()."""
+  applies = CP.carFingerprint == CAR.HYUNDAI_SONATA and CP.openpilotLongitudinalControl and len(CP.safetyConfigs) > 0 and \
+            bool(CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.SPAS_TEST)
+  if applies:
+    CP.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.SPAS_STRAIGHTEN.value
+  return applies
 
 
 def allow_low_speed_torque(CP) -> bool:

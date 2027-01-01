@@ -408,6 +408,7 @@ typedef struct {
   bool hyundai_low_speed_torque;
   bool hyundai_low_speed_torque_rate;
   bool hyundai_spas_test;
+  bool hyundai_spas_straighten;
   float hyundai_spas_speed_cap;   // m/s, 0 for none
 
   bool nissan_alt_eps;

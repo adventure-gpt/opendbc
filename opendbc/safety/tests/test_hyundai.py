@@ -1121,6 +1121,119 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
     self.assertTrue(self._tx(self._spas()))
 
 
+class TestHyundaiLongitudinalSafetySpasStraighten(TestHyundaiLongitudinalSafetySpasTest):
+  """WhiskersPilot: the parked car straightens its wheel without a foot on the brake. Everything else is as without the option"""
+  SAFETY_PARAM = TestHyundaiLongitudinalSafetySpasTest.SAFETY_PARAM | HyundaiSafetyFlags.SPAS_STRAIGHTEN
+
+  def _engine(self, rpm=750.0):
+    self._raw(0x366, bytes([0x11]) + round(rpm * 4).to_bytes(2, "little") + bytes([0x0E, 0, 0, 1]))
+
+  def _parked(self, angle=-6.0, eps=5, rpm=750.0):
+    """without a foot on the brake"""
+    self._park(eps)
+    self._wheel(angle)
+    self._hand(0)
+    self._rx(self._user_brake_msg(False))
+    self._engine(rpm)
+
+  def _without_the_option(self):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, self.SAFETY_PARAM & ~HyundaiSafetyFlags.SPAS_STRAIGHTEN)
+    self.safety.init_tests()
+
+  def test_straighten_needs_no_brake(self):
+    for eps, states in ((2, (3, 4, 5)), (5, (3, 4, 5)), (7, (3,))):
+      for state in (3, 4, 5):
+        self._parked(eps=eps)
+        self.assertEqual(state in states, self._tx(self._spas(state)), (eps, state))
+    self._without_the_option()
+    self._parked()
+    self.assertFalse(self._tx(self._spas(5)))
+    self._rx(self._user_brake_msg(True))
+    self.assertTrue(self._tx(self._spas(5)))
+
+  def test_straighten_needs_all_of_it(self):
+    def moving():
+      for _ in range(6):
+        self._rx(self._speed_msg(self.STANDSTILL_THRESHOLD + 1))
+    breaks = [moving, lambda: self._hand(201), lambda: self._hand(-201), lambda: self._engine(0), lambda: self._eps(1), lambda: self._eps(6),
+              lambda: self.safety.set_controls_allowed(True)]
+    breaks += [lambda gear=gear: self._gear(gear) for gear in range(1, 16)]
+    for i, change in enumerate(breaks):
+      self._parked()
+      self.assertTrue(self._tx(self._spas(5)), i)
+      change()
+      self.assertFalse(self._tx(self._spas(5)), i)
+
+  def test_straighten_lateral_only(self):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, self.SAFETY_PARAM | HyundaiSafetyFlags.STEER_AFTER_BRAKING)
+    self.safety.init_tests()
+    self._parked()
+    self.assertTrue(self._tx(self._spas(5)))
+    self._rx(self._button_msg(Buttons.SET))
+    self._rx(self._button_msg(Buttons.NONE))
+    self._rx(self._user_brake_msg(True))
+    self._rx(self._user_brake_msg(False))
+    self.assertTrue(self.safety.safety_a.state.lateral_only)
+    self.assertFalse(self._tx(self._spas(5)))
+
+  def test_straighten_engine(self):
+    for rpm, allowed in ((0.0, False), (400.0, False), (400.25, True), (750.0, True), (6500.0, True), (16383.75, True)):
+      self._parked(rpm=rpm)
+      self.assertEqual(allowed, self._tx(self._spas(5)), rpm)
+    # the other bytes of that message don't count
+    self._parked()
+    self._raw(0x366, bytes([0xFF, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF]))
+    self.assertFalse(self._tx(self._spas(5)))
+
+  def test_straighten_engine_heard_just_now(self):
+    for late, allowed in ((199999, True), (200000, False)):
+      self._later()
+      self._parked()
+      self._later(late)
+      self._gear(0)
+      self._wheel(-6.0)
+      self.assertEqual(allowed, self._tx(self._spas(5)), late)
+
+  def test_straighten_only_toward_the_middle(self):
+    for sign in (-1, 1):
+      for wheel, asked, allowed in ((300.0, 300.0, True), (300.0, 300.1, False), (300.0, 297.5, True), (300.0, 297.4, False), (300.0, 302.5, False),
+                                    (45.0, 45.0, True), (45.0, 45.1, False), (44.0, 45.0, True), (43.0, 45.1, False), (0.0, 2.5, True), (0.0, 2.6, False),
+                                    (450.0, 450.0, True), (452.0, 450.0, True), (452.0, 452.0, False)):
+        self._later()
+        self._parked(sign * wheel)
+        self.assertEqual(allowed, self._tx(self._spas(5, sign * asked)), (sign, wheel, asked))
+      # a foot on the brake allows both ways, as without the option
+      self._later()
+      self._parked(sign * 300.0)
+      self._rx(self._user_brake_msg(True))
+      self.assertTrue(self._tx(self._spas(5, sign * 302.5)))
+
+  def test_straighten_from_far_to_the_other_side(self):
+    for sign in (-1, 1):
+      self._later()
+      angle = 420.0
+      while angle > -45.0:
+        self._later(20000)
+        self._parked(sign * angle)
+        angle = round(max(angle - 2.5, -45.0), 1)
+        self.assertTrue(self._tx(self._spas(5, sign * angle)), (sign, angle))
+      self._later(20000)
+      self._parked(sign * angle)
+      self.assertFalse(self._tx(self._spas(5, sign * (angle - 0.1))))
+
+  def test_straighten_sends_no_false_speed(self):
+    self._parked()
+    self.assertTrue(self._tx(self._spas(5)))
+    self.assertFalse(self._false())
+
+  def test_straighten_only_with_angle_steering(self):
+    for param in (HyundaiSafetyFlags.LONG | HyundaiSafetyFlags.SPAS_STRAIGHTEN, HyundaiSafetyFlags.SPAS_TEST | HyundaiSafetyFlags.SPAS_STRAIGHTEN):
+      self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, param)
+      self.safety.init_tests()
+      self._parked()
+      self.assertFalse(self._tx(self._spas(5)), param)
+
+
 class TestHyundaiLongitudinalSafetyCameraSCC(hyundai_common.HyundaiLongitudinalBase, TestHyundaiSafety):
   SAFETY_PARAM = HyundaiSafetyFlags.LONG | HyundaiSafetyFlags.CAMERA_SCC
 

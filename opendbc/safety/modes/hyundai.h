@@ -139,7 +139,9 @@ static uint32_t hyundai_compute_checksum(const CANPacket_t *msg) {
 // State 7 (cancel) may always be sent, so the power steering can let go at any time. The states that ask for steering (3 to 5) need a power steering that
 // said it is ready (2 to 5) and a driver who doesn't turn the wheel, and then either
 // - driving: in Drive, controls allowed, below the speed cap, and the angle within the limits for sideways acceleration and jerk that angle cars have, or
-// - parked: the lever in Park, no wheel turning, a foot on the brake and controls off. The angle starts at the wheel's and moves in small steps
+// - parked: the lever in Park, no wheel turning, a foot on the brake and controls off. The angle starts at the wheel's and moves in small steps.
+//   With the option to straighten the wheel (HyundaiSafetyFlags.SPAS_STRAIGHTEN) it needs no foot on the brake while the engine runs, but then only toward the
+//   middle: never further out than the wheel already is, or than STRAIGHT, as the tires turn the wheel back by about 32 degrees when it is let go
 static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
   const uint32_t MAX_AGE = 200000U;  // us
   const int MAX_ANGLE_STEP = 25;     // 0.1 deg per message, 125 deg/s
@@ -147,6 +149,8 @@ static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
   const int MAX_AHEAD = 300;         // 0.1 deg from the wheel: a wheel that was held must not jump. Parked it was never more than 4.3 deg behind
   // All 6 samples, about 0.06 s. Without a hand the turning wheel itself read 134 for that long, a hand 282 (recordings). openpilot lets go at 150
   const int DRIVER_TORQUE = 200;
+  const int STRAIGHT = 450;          // 0.1 deg to either side
+  const uint32_t ENGINE_RUNS = 1600U;  // 0.25 rpm, 400 rpm. It idles at 740 to 800
 
   // calc_slip_factor(VM), steer ratio and wheelbase of HYUNDAI_SONATA
   const AngleSteeringLimits SPAS_LIMITS = {
@@ -175,7 +179,12 @@ static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
     const bool hand = (safety.torque_driver.min > DRIVER_TORQUE) || (safety.torque_driver.max < -DRIVER_TORQUE);
     // after a cancel (7) it only gets ready again when it is told 3
     const bool ready = ((safety.hyundai_mdps_state >= 2U) && (safety.hyundai_mdps_state <= 5U)) || ((state == 3U) && (safety.hyundai_mdps_state == 7U));
-    const bool parked = safety.hyundai_in_park && !safety.vehicle_moving && safety.brake_pressed && !safety.controls_allowed && !safety.lateral_only;
+    const bool inward = !safety_max_limit_check(angle, safety_max_int(safety.angle_meas.max, STRAIGHT), safety_min_int(safety.angle_meas.min, -STRAIGHT));
+    const bool engine_runs = (safety_get_ts_elapsed(safety_ts, safety.hyundai_ems366_ts) < MAX_AGE) &&
+                             (((safety.hyundai_ems366[0] >> 8) & 0xFFFFU) > ENGINE_RUNS);
+    const bool straightens = safety_setup.hyundai_spas_straighten && inward && engine_runs;
+    const bool parked = safety.hyundai_in_park && !safety.vehicle_moving && (safety.brake_pressed || straightens) && !safety.controls_allowed &&
+                        !safety.lateral_only;
     const bool slow_enough = (safety_setup.hyundai_spas_speed_cap <= 0.f) || (vehicle_speed_ms(safety.vehicle_speed.max) < safety_setup.hyundai_spas_speed_cap);
     const bool goes_on = safety_get_ts_elapsed(safety_ts, safety.hyundai_spas_ts) < MAX_AGE;
     const int last = safety.hyundai_spas_angle;
@@ -527,6 +536,10 @@ static safety_config hyundai_init(uint16_t param) {
   const bool spas_cap_low = GET_FLAG(param, 16U);
   const bool spas_cap_high = GET_FLAG(param, 128U);
   safety_setup.hyundai_spas_speed_cap = (spas_cap_low && spas_cap_high) ? 0.f : (spas_cap_high ? 21.0f : (spas_cap_low ? 12.1f : 5.8f));
+
+  // WhiskersPilot: opt-in, the parked car straightens its wheel without a foot on the brake. All 16 bits are in use: with the car's own cruise this one
+  // means the set speed buttons, which never go with SPAS11
+  safety_setup.hyundai_spas_straighten = safety_setup.hyundai_spas_test && GET_FLAG(param, 4096U);
 
   // WhiskersPilot: opt-in "steer after braking", only where openpilot controls the speed: the car's own cruise ends on the brake by itself
   const uint16_t HYUNDAI_PARAM_STEER_AFTER_BRAKING = 32768;

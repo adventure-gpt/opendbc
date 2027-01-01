@@ -1136,6 +1136,7 @@ class SafetyTest(SafetyTestBase):
                                               'TestHyundaiLongitudinalSafetyStrongBraking', 'TestHyundaiLongitudinalSafetyRadarInterceptor',
                                               'TestHyundaiLongitudinalSafetyLowSpeedTorque',
                                               'TestHyundaiLongitudinalSafetyLowSpeedTorqueRate', 'TestHyundaiLongitudinalSafetySpasTest',
+                                              'TestHyundaiLongitudinalSafetySpasStraighten',
                                               'TestHyundaiLongitudinalSafetySteerAfterBraking'}):
               continue
             volkswagen_shared = ('TestVolkswagenMqb', 'TestVolkswagenMlb', 'TestVolkswagenMeb')
