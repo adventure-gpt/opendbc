@@ -6,6 +6,7 @@ import unittest
 
 from opendbc.car.hyundai.values import SPAS_CAPS, CarControllerParams, HyundaiSafetyFlags
 from opendbc.car.structs import CarParams
+from opendbc.safety import DLC_TO_LEN
 import opendbc.safety.tests.common as common
 import opendbc.safety.tests.hyundai_common as hyundai_common
 from opendbc.safety.tests.libsafety import libsafety_py
@@ -690,9 +691,14 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
   def _false(self, dat=None, bus=0):
     return self._tx(libsafety_py.make_CANPacket(0x366, bus, dat or self.FALSE))
 
+  def _true(self, dat=None):
+    """A real message that panda doesn't answer by itself: for the rules of the first false one, which is openpilot's"""
+    self._state("hyundai_false_speed_goes_on", False)
+    self._raw(0x366, dat or self.ROLLS)
+
   def _rolls(self, speed=5.0):
     self._drive(speed)
-    self._raw(0x366, self.ROLLS)
+    self._true()
 
   def _state(self, name, value):
     for side in (self.safety.safety_a.state, self.safety.safety_b.state):
@@ -733,7 +739,7 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
       self._later()
       self._rolls()
       self.assertTrue(self._false())
-      self._raw(0x366, self.ROLLS)
+      self._true()
       change()
       self.assertFalse(self._false(), i)
 
@@ -743,7 +749,7 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
       self._later()
       self._rolls()
       self._later(us)
-      self._raw(0x366, self.ROLLS)
+      self._true()
       self.assertEqual(allowed, self._false())
 
   def test_false_speed_is_a_copy(self):
@@ -756,7 +762,7 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
         self.assertFalse(self._false(bytes(dat)), (i, bit))
     self.assertTrue(self._false())
     for n in range(1, 6):  # one of the last four
-      self._raw(0x366, bytes([n, 0, 0, 0, 0, 72, 1]))
+      self._true(bytes([n, 0, 0, 0, 0, 72, 1]))
       self.assertEqual(n < 4, self._false(), n)
 
   def test_false_speed_never_invented(self):
@@ -765,7 +771,7 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
     for dat in (bytes(7), bytes([0, 0, 0, 0, 0, 0, 1])):
       self.assertFalse(self._false(dat))
     for n in range(5):
-      self._raw(0x366, bytes(7))
+      self._true(bytes(7))
       self.assertFalse(self._false(bytes(7)), n)
 
   def test_false_speed_once_right_after_the_real_one(self):
@@ -807,6 +813,134 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
         elif i == 65:
           self.assertTrue(self._tx(self._spas(state, 0.0)))
         self.assertEqual(i < 50 or 60 <= i < 65, self._false(), i)
+
+  def _own(self):
+    """What panda has sent by itself since the last look: [(address, bus, data)]"""
+    msg = libsafety_py.make_CANPacket(0, 0, bytes(8))
+    n = self.safety.take_own_sent(msg)
+    self.assertLess(n, 1000)
+    if n:
+      self.assertEqual((msg[0].checksum, msg[0].returned, msg[0].rejected), (0xA5, 0, 0))
+    return [(msg[0].addr, msg[0].bus, bytes(msg[0].data[0:DLC_TO_LEN[msg[0].data_len_code]]))] * n
+
+  def _real(self, dat=None):
+    """A real message, and whether panda answered it"""
+    self._raw(0x366, dat or self.ROLLS)
+    own = self._own()
+    if own:
+      want = bytearray(dat or self.ROLLS)
+      want[5] = 0
+      self.assertEqual(own, [(0x366, 0, bytes(want))])
+    return bool(own)
+
+  def _goes_on(self, speed=5.0):
+    """Panda sends them itself, and SPAS11 steers"""
+    self.safety.init_tests()
+    for name in ("lateral_only", "safety_rx_checks_invalid"):
+      self._state(name, False)
+    self._later()
+    self._drive(speed)
+    self.assertFalse(self._real())
+    self.assertTrue(self._false())
+    self._later(10000)
+    self.assertTrue(self._tx(self._spas(5, 0.0)))
+    self.assertTrue(self._real())
+
+  def test_panda_answers_by_itself(self):
+    self._caps(90)
+    self._goes_on()
+    for i in range(300):
+      self._later(10000)
+      self._drive(5.0)
+      if i % 2 == 0:
+        self.assertTrue(self._tx(self._spas(5, 0.0)))
+      self.assertTrue(self._real(bytes([i % 255 + 1, i % 7, 0, 0, 1, 72, 3])), i)
+      self.assertFalse(self._false(bytes([i % 255 + 1, i % 7, 0, 0, 1, 0, 3])))  # one is enough
+    for address, bus in ((0x366, 1), (0x366, 2), (0x386, 0), (0x367, 0)):
+      self._rx(libsafety_py.make_CANPacket(address, bus, self.ROLLS))
+      self.assertEqual(self._own(), [], (address, bus))
+    self.assertFalse(self._real(bytes([0, 0, 0, 0, 1, 72, 3])))
+
+  def test_panda_never_begins_by_itself(self):
+    self._caps(90)
+    self._later()
+    for i in range(100):
+      self._later(10000)
+      self._drive(5.0)
+      if i % 2 == 0:
+        self.assertTrue(self._tx(self._spas(5, 0.0)))
+      self.assertFalse(self._real())
+
+  def test_panda_stops_after_a_pause_of_the_real_ones(self):
+    self._caps(90)
+    for us, goes_on in ((50000, True), (50001, False)):
+      self._goes_on()
+      self._later(us)
+      self._drive(5.0)
+      self.assertTrue(self._tx(self._spas(5, 0.0)))
+      self.assertEqual(goes_on, self._real(), us)
+
+  def test_panda_stops_with_everything_that_ends_it(self):
+    def stands():
+      for _ in range(6):
+        self._mps(0)
+    changes = [lambda g=g: self._gear(g) for g in range(16) if g != 5]
+    changes += [stands, lambda: self._rx(self._user_brake_msg(True)), lambda: self.safety.set_controls_allowed(False)]
+    changes += [lambda: (self._rx(self._user_brake_msg(True)), self.safety.set_controls_allowed(True))]
+    changes += [lambda name=name: self._state(name, True) for name in ("lateral_only", "safety_rx_checks_invalid")]
+    changes += [lambda: self._tx(self._spas(7, 0.0)), lambda: self._rx(self._button_msg(Buttons.CANCEL))]
+    self._caps(90)
+    for i, change in enumerate(changes):
+      self._goes_on()
+      change()
+      self.assertFalse(self._real(), i)
+      # nor by itself once all is well again
+      for name in ("lateral_only", "safety_rx_checks_invalid"):
+        self._state(name, False)
+      self._drive(5.0)
+      self.assertTrue(self._tx(self._spas(3, 0.0)))
+      self.assertFalse(self._real(), i)
+
+  def test_panda_stops_at_the_cap(self):
+    for cap, limit in ((12, 5.8), (25, 12.1), (45, 21.0)):
+      self._caps(cap)
+      self._goes_on(limit - 0.2)
+      self._drive(limit + 0.2)
+      self.assertFalse(self._real(), cap)
+
+  def test_panda_stops_when_openpilot_is_gone(self):
+    self._caps(90)
+    self._goes_on()
+    self._later(500000)                                  # the time for the handshake is over
+    self._drive(5.0)
+    self.assertFalse(self._real())
+    self._goes_on()
+    for i in range(1, 100):
+      self._later(10000)
+      self._drive(5.0)
+      if i <= 60 and i % 2 == 0:
+        self.assertTrue(self._tx(self._spas(5, 0.0)))
+      self.assertEqual(i < 80, self._real(), i)
+
+  def test_panda_stops_if_no_steering_follows(self):
+    self._caps(90)
+    self._later()
+    self._rolls()
+    self.assertTrue(self._false())
+    self._own()
+    for i in range(1, 100):
+      self._later(10000)
+      self._drive(5.0)
+      self.assertEqual(i < 50, self._real(), i)
+
+  def test_panda_sends_nothing_if_its_two_copies_differ(self):
+    self._caps(90)
+    for side in (self.safety.safety_a, self.safety.safety_b):
+      self._goes_on()
+      side.state.hyundai_false_speed_goes_on = False
+      self.assertFalse(self._real())
+      self.assertTrue(self.safety.safety_redundancy_fault)
+      self.safety.safety_redundancy_fault = False
 
   def test_false_speed_only_with_the_option(self):
     self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, HyundaiSafetyFlags.LONG)

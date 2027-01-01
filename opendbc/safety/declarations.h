@@ -228,12 +228,15 @@ typedef safety_config (*safety_hook_init)(uint16_t param);
 typedef void (*rx_hook)(const CANPacket_t *msg);
 typedef bool (*tx_hook)(const CANPacket_t *msg);  // returns true if the message is allowed
 typedef bool (*fwd_hook)(int bus_num, int addr);      // returns true if the message should be blocked from forwarding
+// WhiskersPilot: returns true if panda itself should answer msg at once, on the same bus. reply is a copy of msg, for the hook to change
+typedef bool (*reply_hook)(const CANPacket_t *msg, CANPacket_t *reply);
 
 typedef struct {
   safety_hook_init init;
   rx_hook rx;
   tx_hook tx;
   fwd_hook fwd;
+  reply_hook reply;
   get_checksum_t get_checksum;
   compute_checksum_t compute_checksum;
   get_counter_t get_counter;
@@ -242,6 +245,10 @@ typedef struct {
 
 bool safety_rx_hook(const CANPacket_t *msg);
 bool safety_tx_hook(CANPacket_t *msg);
+
+// WhiskersPilot: panda's own, for the answers of reply_hook
+void can_set_checksum(CANPacket_t *packet);
+void can_send(CANPacket_t *to_push, uint8_t bus_number, bool skip_tx_hook);
 bool get_longitudinal_allowed(void);
 
 // provided by the platform (firmware timer driver, or the test harness)
@@ -348,6 +355,7 @@ typedef struct {
   bool hyundai_ems366_answered;   // a false one has followed the last of them
   uint32_t hyundai_false_speed_ts;  // the last try to send a false one, let through or not
   uint32_t hyundai_false_speed_begin;
+  bool hyundai_false_speed_goes_on;  // panda sends it itself after each real one
 
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:

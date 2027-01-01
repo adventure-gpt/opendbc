@@ -19,7 +19,29 @@ uint32_t microsecond_timer_get(void) {
 }
 
 #include "opendbc/safety/can.h"
+
+// what panda sent by itself since the last look
+CANPacket_t own_sent;
+int own_sent_cnt = 0;
+
+void can_set_checksum(CANPacket_t *packet) {
+  packet->checksum = 0xA5U;
+}
+
+void can_send(CANPacket_t *to_push, uint8_t bus_number, bool skip_tx_hook) {
+  own_sent = *to_push;
+  own_sent.bus = bus_number;
+  own_sent_cnt += skip_tx_hook ? 1 : 1000;
+}
+
 #include "opendbc/safety/safety.h"
+
+int take_own_sent(CANPacket_t *packet) {
+  int cnt = own_sent_cnt;
+  *packet = own_sent;
+  own_sent_cnt = 0;
+  return cnt;
+}
 #include "opendbc/safety/ignition.h"
 
 bool safety_config_valid() {

@@ -403,6 +403,23 @@ static int set_hooks_copy(uint16_t mode, uint16_t param) {
 }
 
 // B runs first, so safety is A again once a hook returns
+static bool reply_hook_copy(const CANPacket_t *msg, CANPacket_t *reply) {
+  return (safety_setup.current_hooks->reply != NULL) && safety_setup.current_hooks->reply(msg, reply);
+}
+
+// WhiskersPilot: both copies of the state have to agree, and nothing is sent if they don't
+static void safety_reply(const CANPacket_t *msg) {
+  CANPacket_t reply = *msg;
+  current_copy = &safety_b;
+  bool replies_b = reply_hook_copy(msg, &reply);
+  current_copy = &safety_a;
+  bool replies = reply_hook_copy(msg, &reply);
+  if (safety_redundancy_check(replies == replies_b) && replies) {
+    can_set_checksum(&reply);
+    can_send(&reply, msg->bus, true);
+  }
+}
+
 bool safety_rx_hook(const CANPacket_t *msg) {
   safety_ts = microsecond_timer_get();
   current_copy = &safety_b;
@@ -410,6 +427,7 @@ bool safety_rx_hook(const CANPacket_t *msg) {
   current_copy = &safety_a;
   bool valid = rx_hook_copy(msg);
   (void)safety_redundancy_check(valid == valid_b);
+  safety_reply(msg);
   return valid;
 }
 

@@ -167,6 +167,7 @@ static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
   if (state == 7U) {
     allowed = true;
     safety.hyundai_spas_steers = false;
+    safety.hyundai_false_speed_goes_on = false;
     safety.desired_angle_last = safety_clamp_int(safety.angle_meas.values[0], -SPAS_LIMITS.max_angle, SPAS_LIMITS.max_angle);
   } else if (state <= 5U) {
     const bool fresh = !safety.safety_rx_checks_invalid && (safety_get_ts_elapsed(safety_ts, safety.hyundai_park_ts) < MAX_AGE) &&
@@ -216,7 +217,11 @@ static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
 // SPAS11 that asks for steering was let through just now, or is about to be: 0.5 s for the handshake, and only after a pause in the false speeds.
 // The real sender uses the same address, so both at once would be an error on the bus: one false message right after each real one, long before the next.
 // It is a copy of a real one but for the speed, and never sent faster than SPAS11 may steer. The limits for the angle go by the wheels' speed (0x386), which is never faked
-static bool hyundai_false_speed_allowed(const CANPacket_t *msg) {
+//
+// openpilot only sends the first one. From then on panda answers each real one itself (hyundai_reply_hook), within a fraction of a millisecond instead of 6 to 10:
+// on the drives of 2026-12-31 the power steering heard the real speed for most of the time, and let go of the angle after 0.1 s at most. It ends with a state 7,
+// with anything that the first one needs too, and 0.2 s after the last SPAS11, if openpilot has died.
+static bool hyundai_false_speed_now(void) {
   const bool fresh = !safety.safety_rx_checks_invalid && (safety_get_ts_elapsed(safety_ts, safety.hyundai_park_ts) < 200000U);
   const bool slow_enough = (safety_setup.hyundai_spas_speed_cap <= 0.f) || (vehicle_speed_ms(safety.vehicle_speed.max) < safety_setup.hyundai_spas_speed_cap);
   const bool driving = slow_enough && safety.hyundai_in_drive && safety.vehicle_moving && safety.controls_allowed && !safety.brake_pressed && !safety.lateral_only;
@@ -227,6 +232,11 @@ static bool hyundai_false_speed_allowed(const CANPacket_t *msg) {
   safety.hyundai_false_speed_ts = safety_ts;
   const bool begins = safety_get_ts_elapsed(safety_ts, safety.hyundai_false_speed_begin) < 500000U;
   const bool steers = safety.hyundai_spas_steers && (safety_get_ts_elapsed(safety_ts, safety.hyundai_spas_ts) < 200000U);
+  return fresh && driving && (begins || steers);
+}
+
+static bool hyundai_false_speed_allowed(const CANPacket_t *msg) {
+  const bool now = hyundai_false_speed_now();
 
   // one of the last four, as they come in bunches. Real ones never start with four zeros
   const uint32_t start = GET_BYTES_LE(msg, 0, 4);
@@ -237,11 +247,27 @@ static bool hyundai_false_speed_allowed(const CANPacket_t *msg) {
   }
 
   const bool in_time = !safety.hyundai_ems366_answered && (safety_get_ts_elapsed(safety_ts, safety.hyundai_ems366_ts) < 8000U);
-  const bool allowed = fresh && driving && (begins || steers) && copied && in_time && (msg->data[5] == 0U);
+  const bool allowed = now && copied && in_time && (msg->data[5] == 0U);
   if (allowed) {
     safety.hyundai_ems366_answered = true;
+    safety.hyundai_false_speed_goes_on = true;
   }
   return allowed;
+}
+
+static bool hyundai_reply_hook(const CANPacket_t *msg, CANPacket_t *reply) {
+  bool replies = false;
+  if (safety.hyundai_false_speed_goes_on && msg_matches(msg, 0x366U, 0U)) {
+    // after a pause openpilot has to begin again, or the time for the handshake would start anew
+    const bool no_pause = safety_get_ts_elapsed(safety_ts, safety.hyundai_false_speed_ts) <= 50000U;
+    safety.hyundai_false_speed_goes_on = hyundai_false_speed_now() && no_pause;
+    replies = safety.hyundai_false_speed_goes_on && (GET_BYTES_LE(msg, 0, 4) != 0U);
+    if (replies) {
+      reply->data[5] = 0U;
+      safety.hyundai_ems366_answered = true;
+    }
+  }
+  return replies;
 }
 
 static void hyundai_rx_hook(const CANPacket_t *msg) {
@@ -598,6 +624,7 @@ static const safety_hooks hyundai_hooks = {
   .init = hyundai_init,
   .rx = hyundai_rx_hook,
   .tx = hyundai_tx_hook,
+  .reply = hyundai_reply_hook,
   .get_counter = hyundai_get_counter,
   .get_checksum = hyundai_get_checksum,
   .compute_checksum = hyundai_compute_checksum,
