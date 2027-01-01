@@ -1164,6 +1164,16 @@ class TestHyundaiLongitudinalSafetySpasStraighten(TestHyundaiLongitudinalSafetyS
       change()
       self.assertFalse(self._tx(self._spas(5)), i)
 
+  def test_straighten_is_its_own_bit(self):
+    """no other bit turns it on, and no other bit is needed for it"""
+    needed = HyundaiSafetyFlags.LONG | HyundaiSafetyFlags.SPAS_TEST
+    for bit in (0, 1, 2, 16, 64, 128, 256, 512, 1024, 2048, 8192, 32768):  # 8 and 16384 exclude angle steering
+      for option in (0, HyundaiSafetyFlags.SPAS_STRAIGHTEN):
+        self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, needed | bit | option)
+        self.safety.init_tests()
+        self._parked()
+        self.assertEqual(bool(option), self._tx(self._spas(5)), (bit, option))
+
   def test_straighten_lateral_only(self):
     self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, self.SAFETY_PARAM | HyundaiSafetyFlags.STEER_AFTER_BRAKING)
     self.safety.init_tests()
