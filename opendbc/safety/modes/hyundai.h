@@ -135,6 +135,13 @@ static uint32_t hyundai_compute_checksum(const CANPacket_t *msg) {
   return chksum;
 }
 
+// calc_slip_factor(VM), steer ratio and wheelbase of HYUNDAI_SONATA
+static const AngleSteeringParams HYUNDAI_SPAS_PARAMS = {
+  .slip_factor = -0.0009086035572501771f,
+  .steer_ratio = 15.2605f,
+  .wheelbase = 2.84f,
+};
+
 // WhiskersPilot, TEST VERSION ONLY: parking steering messages (SPAS11) that steer the 2020 Sonata to an angle. Never merge it into a version for driving.
 // State 7 (cancel) may always be sent, so the power steering can let go at any time. The states that ask for steering (3 to 5) need a power steering that
 // said it is ready (2 to 5) and a driver who doesn't turn the wheel, and then either
@@ -155,18 +162,11 @@ static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
   const int STRAIGHT = 450;          // 0.1 deg to either side
   const uint32_t ENGINE_RUNS = 1600U;  // 0.25 rpm, 400 rpm. It idles at 740 to 800
 
-  // calc_slip_factor(VM), steer ratio and wheelbase of HYUNDAI_SONATA
   const AngleSteeringLimits SPAS_LIMITS = {
     .max_angle = 4500,  // short of the lock, about 474 deg
     .angle_deg_to_can = 10.f,
     .frequency = 50U,
   };
-  const AngleSteeringParams SPAS_PARAMS = {
-    .slip_factor = -0.0009086035572501771f,
-    .steer_ratio = 15.2605f,
-    .wheelbase = 2.84f,
-  };
-
   const uint8_t state = msg->data[0] & 0xFU;
   const int angle = to_signed(GET_BYTES_LE(msg, 1, 2), 16);
   bool allowed = false;
@@ -174,6 +174,7 @@ static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
   if (state == 7U) {
     allowed = true;
     safety.hyundai_spas_steers = false;
+    safety.hyundai_spas_asked = state;
     safety.hyundai_false_speed_goes_on = false;
     safety.desired_angle_last = safety_clamp_int(safety.angle_meas.values[0], -SPAS_LIMITS.max_angle, SPAS_LIMITS.max_angle);
   } else if (state <= 5U) {
@@ -209,7 +210,7 @@ static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
         if (!goes_on) {
           safety.desired_angle_last = safety_clamp_int(safety.angle_meas.values[0], -SPAS_LIMITS.max_angle, SPAS_LIMITS.max_angle);
         }
-        allowed = safety.hyundai_in_drive && slow_enough && !steer_angle_cmd_checks_vm(angle, true, SPAS_LIMITS, SPAS_PARAMS);
+        allowed = safety.hyundai_in_drive && slow_enough && !steer_angle_cmd_checks_vm(angle, true, SPAS_LIMITS, HYUNDAI_SPAS_PARAMS);
       }
     } else {
       // not now
@@ -219,11 +220,60 @@ static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
       safety.hyundai_spas_angle = angle;
       safety.hyundai_spas_ts = safety_ts;
       safety.hyundai_spas_steers = state >= 3U;
+      safety.hyundai_spas_asked = state;
     }
   } else {
     // no such state in use
   }
   return allowed;
+}
+
+// the wheel's angle, the least of the last 6 samples (0.06 s) on the side it is turned to, or 0
+static int hyundai_wheel_angle(void) {
+  return safety_max_int(safety.angle_meas.min, 0) + safety_min_int(safety.angle_meas.max, 0);
+}
+
+// WhiskersPilot: when the power steering leaves the angle (state 5) by itself in a turn, torque may begin at a limited value instead of at 0, once.
+// From 0 it needs 0.8 to 1 s to hold a bend, and the car runs up to 1.2 m wide meanwhile (simulated).
+// Here the power steering's message says so: SPAS11 asked for 5 until now, and it was at 5 before. A 7 or anything else from openpilot is no such case
+static void hyundai_mdps_state_check(uint8_t state) {
+  const bool asked = (safety.hyundai_spas_asked == 5U) && (safety_get_ts_elapsed(safety_ts, safety.hyundai_spas_ts) < 100000U);
+  if (state == 5U) {
+    safety.hyundai_torque_may_begin = false;
+  } else if ((safety.hyundai_mdps_state == 5U) && asked) {
+    safety.hyundai_torque_may_begin = true;
+    safety.hyundai_torque_begin_angle = hyundai_wheel_angle();
+    safety.hyundai_torque_begin_ts = safety_ts;
+  } else {
+    // it was somewhere else before, or was told to leave
+  }
+  safety.hyundai_mdps_state = state;
+}
+
+// Only for the first torque within 0.2 s, without a hand or the brake, and toward the side the wheel is turned to. It never begins with more than 85 % of what
+// holds the wheel where it was (2.96 m/s^2 sideways at 384), nor more than 300 of 384: it replaces a part of the force that was there a moment ago and can't
+// turn the wheel further. All of the usual limits apply to this message too, and the torque rises from there as slowly as ever
+static bool hyundai_torque_begins(int desired_torque) {
+  const int MAX_BEGIN = 300;
+  const float TORQUE_PER_ACCEL = 0.85f * 384.0f / 2.96f;  // per m/s^2 sideways
+  const int HAND = 150;
+
+  const bool fresh = !safety.safety_rx_checks_invalid && (safety_get_ts_elapsed(safety_ts, safety.hyundai_park_ts) < 200000U) &&
+                     (safety_get_ts_elapsed(safety_ts, safety.hyundai_angle_ts) < 200000U);
+  const bool in_time = safety.hyundai_torque_may_begin && (safety_get_ts_elapsed(safety_ts, safety.hyundai_torque_begin_ts) < 200000U);
+  const bool hand = (safety.torque_driver.min > HAND) || (safety.torque_driver.max < -HAND);
+  const int now = hyundai_wheel_angle();
+
+  const float speed = vehicle_speed_ms(safety.vehicle_speed.min);
+  const float angle_per_curvature = get_angle_from_curvature(1.0f, get_curvature_factor(speed, HYUNDAI_SPAS_PARAMS), HYUNDAI_SPAS_PARAMS);
+  const float accel = (float)safety.hyundai_torque_begin_angle * 0.1f / angle_per_curvature * speed * speed;
+  const int limit = safety_clamp_int((int)(accel * TORQUE_PER_ACCEL), -MAX_BEGIN, MAX_BEGIN);
+  const int highest = (now > 0) ? safety_max_int(limit, 0) : 0;  // the wheel is still turned to that side
+  const int lowest = (now < 0) ? safety_min_int(limit, 0) : 0;
+  const bool in_range = !safety_max_limit_check(desired_torque, highest, lowest);
+
+  // without controls allowed the usual checks refuse every torque
+  return fresh && in_time && !hand && in_range && safety.hyundai_in_drive && !safety.brake_pressed && !safety.lateral_only;
 }
 
 // WhiskersPilot: 0 km/h in the engine computer's speed message (0x366), for the power steering, which takes parking steering messages at no other speed.
@@ -307,7 +357,7 @@ static void hyundai_rx_hook(const CANPacket_t *msg) {
       safety.hyundai_ems366_answered = false;
     }
     if (msg_matches(msg, 0x381U, 0U)) {
-      safety.hyundai_mdps_state = (uint8_t)((GET_BYTES_LE(msg, 0, 2) >> 7) & 0xFU);
+      hyundai_mdps_state_check((uint8_t)((GET_BYTES_LE(msg, 0, 2) >> 7) & 0xFU));
     }
   }
 
@@ -431,10 +481,8 @@ static bool hyundai_tx_hook(const CANPacket_t *msg) {
     bool steer_req = GET_BIT(msg, 27U);
 
     // WhiskersPilot, TEST VERSION ONLY: never torque and parking steering together
-    if (safety_setup.hyundai_spas_test && safety.hyundai_spas_steers && (safety_get_ts_elapsed(safety_ts, safety.hyundai_spas_ts) < 200000U) &&
-        (steer_req || (desired_torque != 0))) {
-      tx = false;
-    }
+    const bool with_spas = safety_setup.hyundai_spas_test && safety.hyundai_spas_steers && (steer_req || (desired_torque != 0)) &&
+                           (safety_get_ts_elapsed(safety_ts, safety.hyundai_spas_ts) < 200000U);
 
     const TorqueSteeringLimits usual = safety_setup.hyundai_alt_limits_2 ? HYUNDAI_STEERING_LIMITS_ALT_2 :
                                        safety_setup.hyundai_alt_limits ? HYUNDAI_STEERING_LIMITS_ALT :
@@ -460,8 +508,26 @@ static bool hyundai_tx_hook(const CANPacket_t *msg) {
       .has_steer_req_tolerance = usual.has_steer_req_tolerance,
     };
 
+    // WhiskersPilot: see hyundai_torque_begins
+    if (desired_torque != 0) {
+      if (!with_spas && hyundai_torque_begins(desired_torque)) {
+        safety.desired_torque_last = desired_torque;
+        safety.rt_torque_last = desired_torque;
+        safety.ts_torque_check_last = safety_ts;
+      }
+      safety.hyundai_torque_may_begin = false;
+    }
+
     if (steer_torque_cmd_checks(desired_torque, steer_req, limits)) {
       tx = false;
+    }
+
+    if (with_spas) {
+      // not sent, so it doesn't count: otherwise it could rise unseen, and begin with all of that after the angle
+      tx = false;
+      safety.desired_torque_last = 0;
+      safety.rt_torque_last = 0;
+      safety.ts_torque_check_last = safety_ts;
     }
   }
 

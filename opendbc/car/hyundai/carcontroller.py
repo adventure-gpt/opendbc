@@ -64,6 +64,7 @@ class CarController(CarControllerBase):
 
     self.accel_last = 0
     self.apply_torque_last = 0
+    self.torque_begins = 0  # WhiskersPilot
     self.car_fingerprint = CP.carFingerprint
     self.last_button_frame = 0
     self.cancel_counter = 0
@@ -77,6 +78,10 @@ class CarController(CarControllerBase):
 
     # steering torque
     new_torque = int(round(actuators.torque * self.params.STEER_MAX))  # WhiskersPilot: up to 409 / 384 at low speed, if the driver chose that
+    # WhiskersPilot: the power steering has let go of an angle by itself. Torque begins with up to this much, with its side, in place of 0, in this message only
+    if first := int(np.clip(new_torque, min(self.torque_begins, 0), max(self.torque_begins, 0))) if CC.latActive else 0:
+      new_torque = self.apply_torque_last = first
+    self.torque_begins = 0
     self.params.STEER_DELTA_UP = steer_delta_up(self.CP, self.usual_steer_delta_up, CS.out.vEgoRaw)  # WhiskersPilot
     apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorque, self.params,
                                                     steer_max(self.CP, self.params.STEER_MAX, CS.out.vEgoRaw))

@@ -356,6 +356,10 @@ typedef struct {
   uint32_t hyundai_false_speed_ts;  // the last try to send a false one, let through or not
   uint32_t hyundai_false_speed_begin;
   bool hyundai_false_speed_goes_on;  // panda sends it itself after each real one
+  uint8_t hyundai_spas_asked;     // the state in the last parking steering message that was let through
+  bool hyundai_torque_may_begin;  // the power steering has left the angle by itself, and no torque has been asked for since
+  int hyundai_torque_begin_angle;  // the wheel then, 0.1 deg
+  uint32_t hyundai_torque_begin_ts;
 
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
