@@ -678,6 +678,67 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
         self._drive(speed)
         self.assertFalse(self._tx(self._spas(state, 0.0)))
 
+  def _steps(self, speed, step, wheel=0.0, n=4):
+    """Whether each of n messages, 20 ms apart and each so much further, is let through. The wheel keeps up with them"""
+    self._later()
+    self._drive(speed, angle=wheel)
+    seen = [self._tx(self._spas(5, wheel))]
+    for i in range(1, n + 1):
+      self._later(20000)
+      self._drive(speed, angle=wheel + step * (i - 1) - 10 * (1 if step > 0 else -1))  # as far behind as on the car, so that only the last message counts
+      seen.append(self._tx(self._spas(5, round(wheel + step * i, 1))))
+    return seen
+
+  def test_spas_quick_only_at_low_speed(self):
+    self._caps(45)
+    for sign in (-1, 1):
+      for speed, most in ((0.5, 4.1), (1.0, 4.1), (3.0, 4.1), (5.0, 4.1), (6.7, 4.1), (7.1, 4.1), (7.3, 2.5), (8.0, 2.5), (8.9, 2.5)):
+        self.assertTrue(all(self._steps(speed, sign * most)), (speed, most))
+        self.assertEqual([True, False], self._steps(speed, sign * (most + 0.1), n=1), (speed, most))
+    # above that the limit for sideways jerk is the lower one
+    for speed in (12.0, 15.0, 20.0):
+      self.assertEqual([True, False], self._steps(speed, 2.5, n=1), speed)
+
+  def test_spas_quick_by_the_fastest_sample(self):
+    self._caps(45)
+    for fast, allowed in ((7.0, True), (7.4, False)):
+      self._later()
+      self._drive(5.0)
+      self.assertTrue(self._tx(self._spas(5, 0.0)))
+      self._later(20000)
+      self._drive(5.0)
+      self._mps(fast)
+      for _ in range(3):
+        self._mps(5.0)
+      self._wheel(0.0)
+      self.assertEqual(allowed, self._tx(self._spas(5, 4.1)), fast)
+
+  def test_spas_quick_never_from_the_start_nor_parked(self):
+    self._caps(45)
+    for error, allowed in ((2.5, True), (2.6, False), (4.1, False)):  # the first angle is the wheel's
+      self._later()
+      self._drive(3.0)
+      self.assertEqual(allowed, self._tx(self._spas(5, error)), error)
+    for error, allowed in ((2.5, True), (2.6, False), (4.1, False)):
+      self._later()
+      self._park(5)
+      self._wheel(-10.0)
+      self.assertTrue(self._tx(self._spas(5, -10.0)))
+      self._later(20000)
+      self._park(5)
+      self._wheel(-10.0 - 5.0)
+      self.assertEqual(allowed, self._tx(self._spas(5, -10.0 + error)), error)
+
+  def test_spas_whole_range_only_at_low_speed(self):
+    # 3.6 m/s^2 sideways at 1 m/s less than the speed, as before: what keeps large angles away from higher speeds
+    self._caps(45)
+    for speed, most in ((3.0, 450.0), (5.0, 450.0), (8.0, 190.0), (10.0, 118.0), (13.4, 67.0), (17.9, 39.0)):
+      for sign in (-1, 1):
+        for angle, allowed in ((0.9 * most, True), (1.1 * most, False)):
+          self._later()
+          self._drive(speed, angle=sign * round(angle, 1))
+          self.assertEqual(allowed, self._tx(self._spas(5, sign * round(angle, 1))), (speed, angle))
+
   def test_spas_ready_again_after_a_cancel(self):
     self._caps(90)
     for state in range(16):
@@ -1075,7 +1136,7 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
   def test_spas_steps_by_speed(self):
     # sideways jerk: no jump of the angle, less the faster the car is
     self._caps(90)
-    for speed, most in ((1.0, 2.5), (5.0, 2.5), (12.0, 1.6), (20.0, 0.8), (30.0, 0.5)):
+    for speed, most in ((1.0, 4.1), (5.0, 4.1), (7.4, 2.5), (12.0, 1.6), (20.0, 0.8), (30.0, 0.5)):
       for sign in (-1, 1):
         self._later()
         self._drive(speed)

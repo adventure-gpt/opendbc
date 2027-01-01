@@ -145,6 +145,9 @@ static uint32_t hyundai_compute_checksum(const CANPacket_t *msg) {
 static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
   const uint32_t MAX_AGE = 200000U;  // us
   const int MAX_ANGLE_STEP = 25;     // 0.1 deg per message, 125 deg/s
+  // 205 deg/s for corners at low speed, where a driver does 200 to 360 and the car came out of the turn too late with 125. Only in Drive
+  const int MAX_QUICK_STEP = 41;
+  const float QUICK_BELOW = 7.2f;    // m/s by the fastest of the last samples, 16 mph. From 19 mph on the limit for jerk is lower than 125 deg/s anyway
   const int MAX_IDLE_ERROR = 100;    // 0.1 deg
   const int MAX_AHEAD = 300;         // 0.1 deg from the wheel: a wheel that was held must not jump. Parked it was never more than 4.3 deg behind
   // All 6 samples, about 0.06 s. Without a hand the turning wheel itself read 134 for that long, a hand 282 (recordings). openpilot lets go at 150
@@ -190,7 +193,9 @@ static bool hyundai_spas_tx_allowed(const CANPacket_t *msg) {
     const int last = safety.hyundai_spas_angle;
     const bool near_wheel = !safety_max_limit_check(angle, safety.angle_meas.max + MAX_IDLE_ERROR, safety.angle_meas.min - MAX_IDLE_ERROR);
     const bool at_wheel = !safety_max_limit_check(angle, safety.angle_meas.max + MAX_ANGLE_STEP, safety.angle_meas.min - MAX_ANGLE_STEP);
-    const bool small_step = at_wheel || (goes_on && !safety_max_limit_check(angle, last + MAX_ANGLE_STEP, last - MAX_ANGLE_STEP));
+    const bool quick = safety.hyundai_in_drive && (vehicle_speed_ms(safety.vehicle_speed.max) < QUICK_BELOW);
+    const int max_step = quick ? MAX_QUICK_STEP : MAX_ANGLE_STEP;
+    const bool small_step = at_wheel || (goes_on && !safety_max_limit_check(angle, last + max_step, last - max_step));
     const bool in_range = !safety_max_limit_check(angle, SPAS_LIMITS.max_angle, -SPAS_LIMITS.max_angle) &&
                           !safety_max_limit_check(angle, safety.angle_meas.max + MAX_AHEAD, safety.angle_meas.min - MAX_AHEAD);
 
