@@ -5,6 +5,7 @@
 
 #include "opendbc/safety/helpers.h"
 #include "opendbc/safety/lateral.h"
+#include "opendbc/safety/send_first.h"
 #include "opendbc/safety/longitudinal.h"
 #include "opendbc/safety/declarations.h"
 #include "opendbc/safety/can.h"
@@ -416,7 +417,7 @@ static void safety_reply(const CANPacket_t *msg) {
   bool replies = reply_hook_copy(msg, &reply);
   if (safety_redundancy_check(replies == replies_b) && replies) {
     can_set_checksum(&reply);
-    can_send(&reply, msg->bus, true);
+    can_send_first(&reply, msg->bus);
   }
 }
 
