@@ -962,7 +962,7 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
       end()
       self.assertFalse(self._real())
 
-  def _gaps(self, flags, n, first=1, state=5, angle=0.0, speed=13.0, slowest=None):
+  def _gaps(self, flags, n, first=1, state=5, angle=0.0, speed=13.0, slowest=None, one_angle=None):
     """Of n real messages, those that panda left unanswered"""
     self.safety.init_tests()
     self.safety.set_alternative_experience(flags)
@@ -981,6 +981,8 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
         self._mps(slowest)
       if i % 2:
         self.assertTrue(self._tx(self._spas(5, angle)), i)
+      if one_angle is not None:
+        self._wheel(one_angle, times=1)
       self._says(state)
       if not self._real(kph=first if state == 5 else 0):
         gaps.append(i)
@@ -1004,6 +1006,8 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
       for speed, gap in ((11.0, False), (11.1, False), (11.25, True), (11.4, True)):
         self.assertEqual(self._gaps(ninth, 20, speed=speed), [9, 18] if gap else [], speed)
       self.assertEqual(self._gaps(ninth, 20, speed=13.0, slowest=11.0), [])  # the slowest of the last ones counts
+      for one_angle, gap in ((-10.1, False), (-10.0, True), (10.0, True), (10.1, False)):  # and the widest
+        self.assertEqual(self._gaps(ninth, 20, one_angle=one_angle), [9, 18] if gap else [], one_angle)
     finally:
       self.safety.set_alternative_experience(0)
 
