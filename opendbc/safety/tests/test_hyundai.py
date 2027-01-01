@@ -1025,7 +1025,7 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
     return self._tx(self._torque_cmd_msg(torque))
 
   def test_torque_begins_at_a_limited_value(self):
-    for speed, at in ((3.0, 30.0), (3.0, 200.0), (5.0, 60.0), (5.0, 200.0), (8.0, 20.0), (8.0, 100.0), (11.0, 60.0), (15.0, 30.0), (20.0, 15.0)):
+    for speed, at in ((3.0, 30.0), (3.0, 200.0), (2.5, 450.0), (3.75, 450.0), (4.375, 370.0), (5.0, 60.0), (5.0, 200.0), (8.0, 20.0), (8.0, 100.0), (11.0, 60.0), (15.0, 30.0), (20.0, 15.0)):
       for angle in (-at, at):
         most = self._may_begin(speed, angle)
         sign = 1 if angle > 0 else -1
@@ -1035,6 +1035,20 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
           if abs(torque) > 3:
             self._leaves(speed, angle)
             self.assertEqual(allowed and torque * sign > 0, self._begins(torque), (speed, angle, torque, most))
+
+  def test_torque_begins_by_the_wheel_not_by_the_angle_asked_for(self):
+    # below 7.2 m/s the angle may run ahead in steps of 4.1 degrees. What counts is where the wheel was
+    for sign in (-1, 1):
+      most = self._may_begin(5.0, 100.0)
+      for torque, allowed in ((most, True), (most + 4, False)):
+        self._caps(90)
+        self._later()
+        self._drive(5.0, 5, sign * 100.0)
+        for i in range(8):
+          self.assertTrue(self._tx(self._spas(5, sign * (100.0 + 4.1 * i))), i)
+        self._eps(7)
+        self.assertTrue(self._tx(self._spas(7, sign * 100.0)))
+        self.assertEqual(allowed, self._begins(sign * torque), torque)
 
   def test_torque_never_begins_above_300(self):
     for angle in (40.0, -40.0):
@@ -1191,6 +1205,16 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
     self._leaves(11.0)
     self._mps(5.0)
     self.assertTrue(self._begins(self._may_begin(5.0, 60.0)))
+
+  def test_no_torque_begins_while_the_parked_wheel_is_straightened(self):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, HyundaiSafetyFlags.LONG | HyundaiSafetyFlags.SPAS_TEST | HyundaiSafetyFlags.SPAS_STRAIGHTEN)
+    self.safety.init_tests()
+    for controls in (False, True):
+      self._leaves(cancel=False)
+      self._gear(0)
+      self.safety.set_controls_allowed(controls)
+      self.assertTrue(self._tx(self._spas(7, 60.0)))
+      self.assertFalse(self._begins(100))
 
   def test_torque_begins_at_0_without_the_option(self):
     self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, HyundaiSafetyFlags.LONG)
