@@ -357,6 +357,7 @@ typedef struct {
   uint32_t hyundai_false_speed_begin;
   bool hyundai_false_speed_goes_on;  // panda sends it itself after each real one
   bool hyundai_false_speed_one;   // with 1 km/h instead of 0 while the power steering steers by angle
+  uint8_t hyundai_real_speed_count;  // panda's answers since it last left one out
   uint8_t hyundai_spas_asked;     // the state in the last parking steering message that was let through
   bool hyundai_torque_may_begin;  // the power steering has left the angle by itself, and no torque has been asked for since
   int hyundai_torque_begin_angle;  // the wheel then, 0.1 deg

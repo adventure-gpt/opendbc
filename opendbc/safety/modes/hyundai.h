@@ -323,6 +323,32 @@ static bool hyundai_false_speed_allowed(const CANPacket_t *msg) {
   return allowed;
 }
 
+// WhiskersPilot, opt-in and only together with 1 km/h: panda leaves out every 9th or 19th answer, so that the power steering reads the real speed at a steady
+// rate. To find out whether that, or the 1, keeps away its fault after 5 s at 41 km/h and more. Only while it steers by angle on a straight road at 25 mph and
+// more, with the wheel within 10 degrees of the middle: it might let go. Anything else begins the count anew. Without the flag every real one is answered
+static bool hyundai_real_speed_passes(void) {
+  const uint32_t EVERY_9TH = 4096U;    // in the alternative experience, as Hyundai's safety parameter has no free bit
+  const uint32_t EVERY_19TH = 8192U;
+  const int MIDDLE = 100;              // 0.1 degrees
+  const float FROM = 11.176f;          // m/s, 25 mph
+
+  const uint32_t flags = (uint32_t)safety_setup.alternative_experience;
+  const uint8_t every = GET_FLAG(flags, EVERY_9TH) ? 9U : (GET_FLAG(flags, EVERY_19TH) ? 19U : 0U);
+  const bool straight = !safety_max_limit_check(safety.angle_meas.max, MIDDLE, -MIDDLE) && !safety_max_limit_check(safety.angle_meas.min, MIDDLE, -MIDDLE);
+  const bool counts = (every != 0U) && safety.hyundai_false_speed_one && (safety.hyundai_mdps_state == 5U) && straight &&
+                      (vehicle_speed_ms(safety.vehicle_speed.min) >= FROM);
+
+  bool passes = false;
+  if (counts) {
+    safety.hyundai_real_speed_count += 1U;
+    passes = safety.hyundai_real_speed_count >= every;
+  }
+  if (!counts || passes) {
+    safety.hyundai_real_speed_count = 0U;
+  }
+  return passes;
+}
+
 static bool hyundai_reply_hook(const CANPacket_t *msg, CANPacket_t *reply) {
   bool replies = false;
   if (safety.hyundai_false_speed_goes_on && msg_matches(msg, 0x366U, 0U)) {
@@ -331,8 +357,10 @@ static bool hyundai_reply_hook(const CANPacket_t *msg, CANPacket_t *reply) {
     safety.hyundai_false_speed_goes_on = hyundai_false_speed_now() && no_pause;
     replies = safety.hyundai_false_speed_goes_on && (GET_BYTES_LE(msg, 0, 4) != 0U);
     if (replies) {
-      reply->data[5] = (safety.hyundai_false_speed_one && (safety.hyundai_mdps_state == 5U)) ? 1U : 0U;
+      // also if it is left out: openpilot must not fill the gap. The time for a pause goes on, as that goes by the real ones
       safety.hyundai_ems366_answered = true;
+      replies = !hyundai_real_speed_passes();
+      reply->data[5] = (safety.hyundai_false_speed_one && (safety.hyundai_mdps_state == 5U)) ? 1U : 0U;
     }
   }
   return replies;

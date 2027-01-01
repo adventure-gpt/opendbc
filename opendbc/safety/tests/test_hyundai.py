@@ -6,7 +6,7 @@ import unittest
 
 from opendbc.car.hyundai.values import SPAS_CAPS, CarControllerParams, HyundaiSafetyFlags
 from opendbc.car.structs import CarParams
-from opendbc.safety import DLC_TO_LEN
+from opendbc.safety import ALTERNATIVE_EXPERIENCE, DLC_TO_LEN
 import opendbc.safety.tests.common as common
 import opendbc.safety.tests.hyundai_common as hyundai_common
 from opendbc.safety.tests.libsafety import libsafety_py
@@ -961,6 +961,89 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
       self.assertTrue(self._real(kph=1))
       end()
       self.assertFalse(self._real())
+
+  def _gaps(self, flags, n, first=1, state=5, angle=0.0, speed=13.0, slowest=None):
+    """Of n real messages, those that panda left unanswered"""
+    self.safety.init_tests()
+    self.safety.set_alternative_experience(flags)
+    for name in ("lateral_only", "safety_rx_checks_invalid"):
+      self._state(name, False)
+    self._state("hyundai_real_speed_count", 0)
+    self._later()
+    self._rolls(speed)
+    self._own()
+    self.assertTrue(self._false(self.FALSE[:5] + bytes([first]) + self.FALSE[6:]))
+    gaps = []
+    for i in range(1, n + 1):
+      self._later(10000)
+      self._drive(speed, angle=angle)
+      if slowest is not None:
+        self._mps(slowest)
+      if i % 2:
+        self.assertTrue(self._tx(self._spas(5, angle)), i)
+      self._says(state)
+      if not self._real(kph=first if state == 5 else 0):
+        gaps.append(i)
+        self.assertFalse(self._false(), i)           # openpilot can't fill it, with neither of the two
+        self.assertFalse(self._false(self.FALSE[:5] + b"\1" + self.FALSE[6:]), i)
+    return gaps
+
+  def test_every_9th_real(self):
+    self._caps(90)
+    ninth, nineteenth = ALTERNATIVE_EXPERIENCE.HYUNDAI_EVERY_9TH_SPEED_REAL, ALTERNATIVE_EXPERIENCE.HYUNDAI_EVERY_19TH_SPEED_REAL
+    try:
+      for flags in (0, 0xFFFF ^ ninth ^ nineteenth):  # never unless asked
+        self.assertEqual(self._gaps(flags, 100), [], flags)
+      for flags, n in ((ninth, 9), (nineteenth, 19), (ninth | nineteenth, 9), (ninth | 16, 9)):
+        self.assertEqual(self._gaps(flags, 100), list(range(n, 101, n)), flags)
+        self.assertEqual(self._gaps(flags, 100, first=0), [], flags)       # the usual angle steering, with 0
+        for state in (*range(5), 6, 7, 8, 13, 15):
+          self.assertEqual(self._gaps(flags, 40, state=state), [], (flags, state))
+      for angle, gap in ((-10.1, False), (-10.0, True), (10.0, True), (10.1, False)):
+        self.assertEqual(self._gaps(ninth, 20, angle=angle), [9, 18] if gap else [], angle)
+      for speed, gap in ((11.0, False), (11.1, False), (11.25, True), (11.4, True)):
+        self.assertEqual(self._gaps(ninth, 20, speed=speed), [9, 18] if gap else [], speed)
+      self.assertEqual(self._gaps(ninth, 20, speed=13.0, slowest=11.0), [])  # the slowest of the last ones counts
+    finally:
+      self.safety.set_alternative_experience(0)
+
+  def test_real_speed_count_begins_anew(self):
+    self._caps(90)
+    try:
+      for change in ({"state": 4}, {"angle": 10.5}, {"angle": -10.5}, {"speed": 11.0}):
+        self._gaps(ALTERNATIVE_EXPERIENCE.HYUNDAI_EVERY_9TH_SPEED_REAL, 5)
+        seen = []
+        for i in range(30):
+          now = {"state": 5, "angle": 0.0, "speed": 13.0, **(change if i == 2 else {})}
+          self._later(10000)
+          self._drive(now["speed"], angle=now["angle"])
+          if i % 2:
+            self.assertTrue(self._tx(self._spas(5, now["angle"])), (change, i))
+          self._says(now["state"])
+          if not self._real(kph=int(now["state"] == 5)):
+            seen.append(i)
+        self.assertEqual(seen, [11, 20, 29], change)
+    finally:
+      self.safety.set_alternative_experience(0)
+
+  def test_ends_during_gaps_as_ever(self):
+    self._caps(90)
+    try:
+      for end in (lambda: self._tx(self._spas(7, 0.0)), lambda: self._rx(self._user_brake_msg(True)), lambda: self.safety.set_controls_allowed(False)):
+        for n in (8, 9, 10):                         # just before a gap, at it, and after it
+          self._gaps(ALTERNATIVE_EXPERIENCE.HYUNDAI_EVERY_9TH_SPEED_REAL, n)
+          end()
+          for _ in range(3):
+            self.assertFalse(self._real())
+      for us, goes_on in ((50000, True), (50001, False)):  # a pause, counted from the message that wasn't answered
+        self._gaps(ALTERNATIVE_EXPERIENCE.HYUNDAI_EVERY_9TH_SPEED_REAL, 9)
+        self._later(us)
+        self._drive(13.0)
+        self.assertTrue(self._tx(self._spas(5, 0.0)))
+        self._says(5)
+        self.assertEqual(goes_on, self._real(kph=1), us)
+    finally:
+      self.safety.set_alternative_experience(0)
 
   def test_panda_never_begins_by_itself(self):
     self._caps(90)
