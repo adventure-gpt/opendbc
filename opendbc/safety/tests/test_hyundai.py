@@ -942,6 +942,204 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
       self.assertTrue(self.safety.safety_redundancy_fault)
       self.safety.safety_redundancy_fault = False
 
+  # where torque may begin after the power steering has left the angle by itself: 85 % of what holds the wheel where it was, at 2.96 m/s^2 for 384, up to 300
+
+  @staticmethod
+  def _may_begin(speed, angle):
+    curvature = math.radians(angle) / 15.2605 / 2.84 / (1 + 0.0009086035572501771 * speed ** 2)
+    return max(-300, min(300, int(0.85 * 384 / 2.96 * curvature * speed ** 2)))
+
+  def _leaves(self, speed=11.0, angle=60.0, to=7, asked=5, eps=5, ago=10000, cancel=True):
+    """It steers by angle, the power steering goes from eps to another state by itself, and openpilot answers with a 7"""
+    self._caps(90)
+    self._later()
+    self._drive(speed, eps, angle)
+    self.assertTrue(self._tx(self._spas(asked, angle)))
+    self._later(ago)
+    self._eps(to)
+    if cancel:
+      self.assertTrue(self._tx(self._spas(7, angle)))
+
+  def _begins(self, torque):
+    return self._tx(self._torque_cmd_msg(torque))
+
+  def test_torque_begins_at_a_limited_value(self):
+    for speed, at in ((3.0, 30.0), (3.0, 200.0), (5.0, 60.0), (5.0, 200.0), (8.0, 20.0), (8.0, 100.0), (11.0, 60.0), (15.0, 30.0), (20.0, 15.0)):
+      for angle in (-at, at):
+        most = self._may_begin(speed, angle)
+        sign = 1 if angle > 0 else -1
+        self.assertGreater(most * sign, 3)
+        for torque, allowed in ((most, True), (most - 20 * sign, True), (most + 2 * sign, False), (most + 20 * sign, False), (-4 * sign, False), (-most, False),
+                                (384 * sign, False)):
+          if abs(torque) > 3:
+            self._leaves(speed, angle)
+            self.assertEqual(allowed and torque * sign > 0, self._begins(torque), (speed, angle, torque, most))
+
+  def test_torque_never_begins_above_300(self):
+    for angle in (40.0, -40.0):
+      for torque in (300, 301, 384):
+        self._leaves(15.0, angle)
+        self.assertEqual(torque == 300, self._begins(math.copysign(torque, angle)), torque)
+
+  def test_torque_rises_as_slowly_as_ever_after_it_began(self):
+    for sign in (-1, 1):
+      self._leaves(11.0, sign * 60.0)
+      self.assertTrue(self._begins(sign * 200))
+      for i in range(1, 30):                             # 112 in 250 ms
+        self._later(5000)
+        self.assertTrue(self._begins(sign * (200 + 3 * i)), i)
+      self._leaves(11.0, sign * 60.0)
+      self.assertTrue(self._begins(sign * 200))
+      self.assertFalse(self._begins(sign * 204))         # it is the first message only, and a refused one means 0 again
+      self.assertFalse(self._begins(sign * 200))
+      self.assertTrue(self._begins(sign * 3))
+      self._leaves(11.0, sign * 60.0)
+      self.assertTrue(self._begins(sign * 200))
+      self._later(1000)
+      for i in range(1, 60):                             # in one go it goes no further than 112
+        self.assertEqual(i <= 37, self._begins(sign * (200 + 3 * i)), i)
+        if i > 37:
+          break
+
+  def test_torque_begins_once(self):
+    self._leaves()
+    self.assertTrue(self._begins(100))
+    self.assertTrue(self._begins(0))
+    self.assertFalse(self._begins(100))
+    for first in (3, 384, -3):                           # whether that one was let through or not
+      self._leaves()
+      self._begins(first)
+      self._begins(0)
+      self.assertFalse(self._begins(100), first)
+    self._leaves()                                       # nothing asked for yet
+    self.assertTrue(self._tx(self._torque_cmd_msg(0, 0)))
+    self.assertTrue(self._begins(100))
+
+  def test_torque_does_not_rise_unseen_behind_the_angle(self):
+    self._caps(90)
+    self._later()
+    self._drive(11.0)
+    for i in range(1, 30):
+      self._later(20000)
+      self._drive(11.0)
+      self.assertTrue(self._tx(self._spas(5, 0.0)))
+      self.assertFalse(self._begins(3 * i))
+    self.assertTrue(self._tx(self._spas(7, 0.0)))
+    self.assertFalse(self._begins(90))
+    self.assertTrue(self._begins(3))
+    self._later()                                        # nor by the time it counts from: 112 in 250 ms, from the last refused one on
+    self._drive(11.0)
+    self.assertTrue(self._tx(self._spas(5, 0.0)))
+    self._set_prev_torque(200)
+    self.assertFalse(self._begins(200))
+    self.assertTrue(self._tx(self._spas(7, 0.0)))
+    self.assertEqual([self._begins(3 * i) for i in range(1, 39)], [True] * 37 + [False])
+
+  def test_torque_begins_only_behind_the_cancel(self):
+    self._leaves(cancel=False)
+    self.assertFalse(self._begins(100))
+    self.assertTrue(self._tx(self._spas(7, 60.0)))
+    self.assertFalse(self._begins(100))
+
+  def test_torque_begins_only_when_the_power_steering_left_by_itself(self):
+    for to in range(16):
+      for eps in range(2, 6):
+        self._leaves(to=to, eps=eps)
+        self.assertEqual(eps == 5 and to != 5, self._begins(100), (eps, to))
+    for asked in (3, 4, 5):
+      self._leaves(asked=asked)
+      self.assertEqual(asked == 5, self._begins(100), asked)
+    self._leaves(to=5)                                   # openpilot's own 7 comes first
+    self._eps(7)
+    self.assertFalse(self._begins(100))
+    self._leaves()                                       # back at 5 meanwhile
+    self._eps(5)
+    self.assertFalse(self._begins(100))
+    self._eps(7)
+    self.assertFalse(self._begins(100))
+    self._leaves()                                       # the first time counts
+    self._eps(6)
+    self.assertTrue(self._begins(100))
+    for ago, allowed in ((99999, True), (100000, False)):  # since the last angle
+      self._leaves(ago=ago)
+      self.assertEqual(allowed, self._begins(100), ago)
+
+  def test_torque_begins_in_time(self):
+    for us, allowed in ((0, True), (199999, True), (200000, False), (1000000, False)):
+      self._leaves()
+      self._later(us)
+      self._gear(5)
+      self._wheel(60.0)
+      self.assertEqual(allowed, self._begins(100), us)
+
+  def test_torque_begins_with_nothing_against_it(self):
+    def old(name):
+      self._state(name, self.now - 200000)
+    changes = [lambda g=g: self._gear(g) for g in range(16) if g != 5]
+    changes += [lambda: self._rx(self._user_brake_msg(True)), lambda: self.safety.set_controls_allowed(False)]
+    changes += [lambda: (self._rx(self._user_brake_msg(True)), self.safety.set_controls_allowed(True))]
+    changes += [lambda name=name: self._state(name, True) for name in ("lateral_only", "safety_rx_checks_invalid")]
+    changes += [lambda name=name: old(name) for name in ("hyundai_park_ts", "hyundai_angle_ts")]
+    changes += [lambda: self._hand(151), lambda: self._hand(-151)]
+    for i, change in enumerate(changes):
+      for sign in (-1, 1):
+        self._leaves(angle=sign * 60.0)
+        change()
+        self.assertFalse(self._begins(sign * 20), i)
+    for fine in (lambda: self._hand(150), lambda: self._hand(-150), lambda: self._hand(1000, 5), lambda: self._hand(-1000, 5),
+                 lambda: self._state("hyundai_park_ts", self.now - 199999), lambda: self._state("hyundai_angle_ts", self.now - 199999)):
+      for sign in (-1, 1):
+        self._leaves(angle=sign * 60.0)
+        fine()
+        self.assertTrue(self._begins(sign * 20))
+
+  def test_torque_begins_within_the_drivers_limits(self):
+    # the hand against it counts here as always: 384 - 2 * (140 - 50) = 204
+    for sign in (-1, 1):
+      for torque in (204, 205):
+        self._leaves(15.0, sign * 40.0)
+        self._hand(-sign * 140)
+        self.assertEqual(torque == 204, self._begins(sign * torque), torque)
+
+  def test_torque_begins_by_the_wheel_as_it_was(self):
+    most = self._may_begin(11.0, 60.0)
+    for now, allowed in ((60.0, True), (30.0, True), (0.1, True), (0.0, False), (-0.1, False), (-60.0, False)):
+      for sign in (-1, 1):
+        self._leaves(angle=sign * 60.0)
+        self._wheel(sign * now)
+        self.assertEqual(allowed, self._begins(sign * most), now)
+    for sign in (-1, 1):                                 # turned further since then, and one sample that is less, or on the other side
+      self._leaves(angle=sign * 60.0)
+      self._wheel(sign * 120.0)
+      self.assertFalse(self._begins(sign * (most + 4)))
+      for odd in (30.0, 0.0, -30.0):
+        self._leaves(angle=sign * 60.0)
+        self._eps(5)
+        self._wheel(sign * odd, 1)
+        self.assertTrue(self._tx(self._spas(7, sign * 60.0)))
+        self._wheel(sign * 60.0, 5)
+        self._state("hyundai_spas_asked", 5)
+        self._eps(7)
+        self.assertEqual(odd > 0, self._begins(sign * self._may_begin(11.0, 30.0)), odd)
+        self.assertFalse(self._begins(sign * most))
+
+  def test_torque_begins_by_the_slowest_speed(self):
+    self._leaves(11.0)
+    self._mps(5.0)
+    self.assertFalse(self._begins(self._may_begin(11.0, 60.0)))
+    self._leaves(11.0)
+    self._mps(5.0)
+    self.assertTrue(self._begins(self._may_begin(5.0, 60.0)))
+
+  def test_torque_begins_at_0_without_the_option(self):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, HyundaiSafetyFlags.LONG)
+    self.safety.init_tests()
+    self._later()
+    self._drive(11.0, angle=60.0)
+    self.assertFalse(self._tx(self._spas(5, 60.0)))
+    self._eps(7)
+    self.assertFalse(self._begins(100))
+
   def test_false_speed_only_with_the_option(self):
     self.safety.set_safety_hooks(CarParams.SafetyModel.hyundai, HyundaiSafetyFlags.LONG)
     self.safety.init_tests()
