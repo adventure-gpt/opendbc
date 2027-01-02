@@ -1121,6 +1121,20 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
       self._drive(5.0)
       self.assertEqual(i < 50, self._real(), i)
 
+  def test_panda_sends_nothing_after_a_relay_malfunction(self):
+    # the radar is heard again. openpilot notices a moment later, and goes on asking until then
+    self._caps(90)
+    self._goes_on()
+    self._rx(self._accel_msg(0))
+    self.assertTrue(self.safety.get_relay_malfunction())
+    for i in range(50):
+      self._later(10000)
+      self._drive(5.0)
+      if i % 2 == 0:
+        self.assertFalse(self._tx(self._spas(5, 0.0)))
+      self.assertFalse(self._real(), i)
+      self.assertFalse(self._false(), i)
+
   def test_panda_sends_nothing_if_its_two_copies_differ(self):
     self._caps(90)
     for side in (self.safety.safety_a, self.safety.safety_b):

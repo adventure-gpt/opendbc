@@ -404,8 +404,9 @@ static int set_hooks_copy(uint16_t mode, uint16_t param) {
 }
 
 // B runs first, so safety is A again once a hook returns
+// WhiskersPilot: after a relay malfunction panda's own answers stop, too, as everything from openpilot does in tx_hook_copy
 static bool reply_hook_copy(const CANPacket_t *msg, CANPacket_t *reply) {
-  return (safety_setup.current_hooks->reply != NULL) && safety_setup.current_hooks->reply(msg, reply);
+  return !safety.relay_malfunction && (safety_setup.current_hooks->reply != NULL) && safety_setup.current_hooks->reply(msg, reply);
 }
 
 // WhiskersPilot: both copies of the state have to agree, and nothing is sent if they don't
