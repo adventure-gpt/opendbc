@@ -660,6 +660,14 @@ class TestHyundaiLongitudinalSafetySpasTest(TestHyundaiLongitudinalSafety):
     for _ in range(times):
       self._rx(self._torque_driver_msg(torque))
 
+  def test_spas_never_in_its_test_mode(self):
+    self._caps(90)
+    for state in (0, 3, 5, 7):
+      for bits in range(16):
+        self._later()
+        self._drive(5.0, 5)
+        self.assertEqual(bits == 0, self._tx(self._spas(state | bits << 4, 0.0)), (state, bits))
+
   def test_spas_driving(self):
     self._caps(90)
     for speed in (1.0, 5.0, 12.0, 20.0, 30.0):

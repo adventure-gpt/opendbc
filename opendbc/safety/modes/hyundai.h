@@ -563,7 +563,8 @@ static bool hyundai_tx_hook(const CANPacket_t *msg) {
     }
   }
 
-  if ((msg->addr == 0x390U) && !hyundai_spas_tx_allowed(msg)) {
+  // the upper half of SPAS11's first byte is a test mode of the power steering and two unknown bits. openpilot never sets them
+  if ((msg->addr == 0x390U) && (((msg->data[0] >> 4) != 0U) || !hyundai_spas_tx_allowed(msg))) {
     tx = false;
   }
 
